@@ -14,6 +14,9 @@ from pydantic import BaseModel, Field, ValidationError, field_validator, model_v
 
 from archetype.llm.tools_catalog import CALLABLE_TOOLS, is_callable_tool, norm_tool_name
 
+# keep in sync with archetype.tools.website.MAX_WEBSITE_PICKS
+_MAX_WEBSITE_URLS = 3
+
 # trade / phase verbs only — never metrics/safety/dex/wallets
 ThinkAction = Literal["reject", "hold", "buy", "revise_tpsl", "sell"]
 
@@ -39,6 +42,8 @@ class ThinkDecision(BaseModel):
     action: ThinkAction | None = None
     # optional research fetch; result lands on the next think
     tool: AgentTool | None = None
+    # optional listed site(s) for website tool — 1..3 card urls, no inventing
+    urls: list[str] | None = None
     # blank means "keep the narrative we already have"
     narrative: str = ""
     reasoning: str = Field(..., min_length=1, description="why this reply")
@@ -92,10 +97,38 @@ class ThinkDecision(BaseModel):
             return value.strip()
         return value
 
+    @field_validator("urls", mode="before")
+    @classmethod
+    def _norm_urls(cls, value: Any) -> Any:
+        if value in (None, ""):
+            return None
+        # singular url string is fine — coerce to a one-item list
+        if isinstance(value, str):
+            text = value.strip()
+            return [text] if text else None
+        if isinstance(value, list):
+            out: list[str] = []
+            for item in value:
+                if item in (None, ""):
+                    continue
+                if not isinstance(item, str):
+                    raise ValueError("urls must be a list of listed url strings")
+                text = item.strip()
+                if text:
+                    out.append(text)
+            return out or None
+        raise ValueError("urls must be a list of listed url strings")
+
     @model_validator(mode="after")
     def _fields_for_action(self) -> ThinkDecision:
         if self.action is None and self.tool is None:
             raise ValueError("set action, tool, or both")
+        if self.urls and self.tool != "website":
+            raise ValueError('urls is only for tool:"website"')
+        if self.urls is not None and len(self.urls) > _MAX_WEBSITE_URLS:
+            raise ValueError(
+                f"website urls cap is {_MAX_WEBSITE_URLS} listed sites per call"
+            )
         if self.action == "buy":
             missing = [
                 name
@@ -249,6 +282,32 @@ def _coerce_payload(data: dict[str, Any]) -> dict[str, Any]:
             n = _as_num(out.get(key))
             if n is None or n <= 0:
                 out.pop(key, None)
+
+    # website picks: accept singular "url" or "urls" list → always "urls"
+    raw_urls = out.get("urls")
+    raw_url = out.get("url")
+    merged: list[str] = []
+    if isinstance(raw_urls, list):
+        for item in raw_urls:
+            if isinstance(item, str) and item.strip():
+                merged.append(item.strip())
+            elif isinstance(item, str):
+                continue
+            elif item not in (None, ""):
+                # leave bad shape for the validator
+                merged = []
+                break
+    elif isinstance(raw_urls, str) and raw_urls.strip():
+        merged.append(raw_urls.strip())
+    if isinstance(raw_url, str) and raw_url.strip():
+        text = raw_url.strip()
+        if text not in merged:
+            merged.append(text)
+    out.pop("url", None)
+    if merged:
+        out["urls"] = merged
+    else:
+        out.pop("urls", None)
     return out
 
 
@@ -262,7 +321,19 @@ def coach_text(raw: str) -> str:
     ):
         return 'use tool:"metrics" (or safety/dex/wallets), not action for tools.'
     if "unknown tool" in low:
-        return "tool must be one of: metrics, safety, dex, wallets."
+        return "tool must be one of: metrics, safety, dex, wallets, website."
+    if (
+        "url must match" in low
+        or "several websites" in low
+        or "urls cap" in low
+        or "website urls cap" in low
+    ):
+        return (
+            "for website, set urls to 1-3 website/site lines from the coin card "
+            "when more than one is listed."
+        )
+    if "urls is only for" in low or "url is only for" in low:
+        return 'urls is only used with tool:"website".'
     if "set action, tool" in low or "action, tool, or both" in low:
         return "set action, tool, or both. reasoning is required."
     if "profit" in low or "loss" in low:

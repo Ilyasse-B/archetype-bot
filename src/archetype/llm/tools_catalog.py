@@ -49,9 +49,10 @@ _TOOL_LINES: dict[str, str] = {
         "traders currently hold this coin."
     ),
     "website": (
-        "website - 0.7 - when the linked site looks central to the narrative (URL, name, "
-        "news/blog page, etc.), call for domain age, a light legitimacy scan, and a short "
-        "page summary."
+        "website - 0.7 - when a listed site looks central to the narrative (coin website "
+        "or a site linked in an X post), call for domain age, a light legitimacy scan, "
+        "and a short page summary. If more than one website/site line is on the card, "
+        "set \"urls\" to 1-3 of those listed urls (or \"url\" for one). Only card urls."
     ),
 }
 
@@ -138,6 +139,7 @@ def build_tools_section(
         )
     if "website" in allowed:
         lines.append(
-            '{"tool":"website","reasoning":"why the linked page matters"}'
+            '{"tool":"website","urls":["https://example.com/a","https://example.com/b"],'
+            '"reasoning":"why these listed pages matter"}'
         )
     return "\n".join(lines)

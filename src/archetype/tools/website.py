@@ -72,6 +72,8 @@ _FOCUS_RESOLVE_TIMEOUT = 4.0
 _TOOL_TIMEOUT = 15.0
 _SUMMARY_CAP = 1200
 _MAX_REDIRECTS = 8
+# agent may pick up to this many listed sites in one website call
+MAX_WEBSITE_PICKS = 3
 
 # process-local iana bootstrap
 _rdap_bootstrap: list[tuple[str, list[str]]] | None = None
@@ -94,21 +96,168 @@ class ResolveResult:
 
 
 def website_eligible(coin: dict[str, Any] | None) -> bool:
-    """true when catalogue/card should expose the website tool + url."""
-    coin = coin if isinstance(coin, dict) else {}
-    if "website_gate_ok" in coin:
-        return bool(coin.get("website_gate_ok"))
-    url = str(coin.get("website") or "").strip()
-    return _gates_pass(url, coin)
+    """true when catalogue should expose website (coin site or x-listed)."""
+    return bool(eligible_website_targets(coin))
 
 
 def showable_website(coin: dict[str, Any] | None) -> str | None:
-    """gated website url for the coin card, or None."""
+    """gated coin metadata website url for the card, or None."""
     coin = coin if isinstance(coin, dict) else {}
-    if not website_eligible(coin):
-        return None
+    if "website_gate_ok" in coin:
+        if not bool(coin.get("website_gate_ok")):
+            return None
+    else:
+        url_probe = str(coin.get("website") or "").strip()
+        if not _gates_pass(url_probe, coin):
+            return None
     url = str(coin.get("website") or "").strip()
     return url or None
+
+
+def eligible_website_targets(
+    coin: dict[str, Any] | None,
+) -> list[dict[str, str]]:
+    """
+    sites the agent may point website at.
+
+    coin metadata website (if gated ok) plus x_sites from post bodies.
+    """
+    coin = coin if isinstance(coin, dict) else {}
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    site = showable_website(coin)
+    if site:
+        key = _norm(site)
+        if key:
+            seen.add(key)
+            out.append(
+                {
+                    "url": site,
+                    "source": "project website linked in metadata",
+                }
+            )
+    for row in coin.get("x_sites") or []:
+        if not isinstance(row, dict):
+            continue
+        url = str(row.get("url") or "").strip()
+        source = str(row.get("source") or "").strip() or "linked in X post"
+        key = _norm(url)
+        if not url or not key or key in seen:
+            continue
+        if not url_gates_pass(url, coin):
+            continue
+        seen.add(key)
+        out.append({"url": url, "source": source})
+    return out
+
+
+def pick_website_target(
+    coin: dict[str, Any] | None,
+    chosen: str | list[str] | None,
+) -> str:
+    """single-url helper — first pick from pick_website_targets."""
+    rows = pick_website_targets(coin, chosen)
+    return str(rows[0]["url"])
+
+
+def pick_website_targets(
+    coin: dict[str, Any] | None,
+    chosen: str | list[str] | None,
+) -> list[dict[str, str]]:
+    """
+    resolve which listed sites to scan (1..MAX_WEBSITE_PICKS).
+
+    chosen may be one url string, a list of listed urls, or None.
+    None + exactly one eligible site → that site.
+    None + several → error (agent must name them).
+    raises ValueError when the choice is missing/ambiguous/unknown/too many.
+    """
+    targets = eligible_website_targets(coin)
+    if not targets:
+        raise ValueError("no eligible website on this coin")
+    by_norm = {_norm(row.get("url")): row for row in targets if _norm(row.get("url"))}
+
+    picks = _normalize_chosen_urls(chosen)
+    if not picks:
+        if len(targets) == 1:
+            return [dict(targets[0])]
+        raise ValueError(
+            "several websites on the card — set urls to up to "
+            f"{MAX_WEBSITE_PICKS} listed website/site lines"
+        )
+
+    if len(picks) > MAX_WEBSITE_PICKS:
+        raise ValueError(
+            f"website urls cap is {MAX_WEBSITE_PICKS} listed sites per call"
+        )
+
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for raw in picks:
+        key = _norm(raw)
+        if not key:
+            continue
+        if key in seen:
+            continue
+        row = by_norm.get(key)
+        if row is None:
+            raise ValueError(
+                "url must match a website/site line on the coin card"
+            )
+        seen.add(key)
+        out.append(dict(row))
+    if not out:
+        raise ValueError(
+            "url must match a website/site line on the coin card"
+        )
+    return out
+
+
+def _normalize_chosen_urls(chosen: str | list[str] | None) -> list[str]:
+    """turn url / urls payload into a flat list of non-empty strings."""
+    if chosen is None:
+        return []
+    if isinstance(chosen, str):
+        text = chosen.strip()
+        return [text] if text else []
+    if isinstance(chosen, list):
+        out: list[str] = []
+        for item in chosen:
+            if isinstance(item, str) and item.strip():
+                out.append(item.strip())
+            elif item not in (None, ""):
+                # reject non-strings so the model cant sneak objects in
+                raise ValueError("urls must be a list of listed url strings")
+        return out
+    raise ValueError("urls must be a list of listed url strings")
+
+
+def url_gates_pass(
+    url: str,
+    coin: dict[str, Any] | None = None,
+    *,
+    original: str | None = None,
+) -> bool:
+    """
+    same gates as focus prepare for one url.
+
+    also fails when the pre-redirect url was already social/deny.
+    """
+    coin = coin if isinstance(coin, dict) else {}
+    text = (url or "").strip()
+    if not text:
+        return False
+    if not _gates_pass(text, coin):
+        return False
+    raw = (original or "").strip()
+    if raw and _norm(raw) != _norm(text):
+        if (
+            _hits_deny_list(raw)
+            or _is_social_host(_host(raw))
+            or _equals_any_social(raw, coin)
+        ):
+            return False
+    return True
 
 
 def resolve_website_url(
@@ -204,10 +353,13 @@ def fetch_website(
     ledger_path: Path | None = None,
     explain: bool = False,
     timeout: float = _TOOL_TIMEOUT,
+    chosen_url: str | list[str] | None = None,
 ) -> str:
     """
     agent-facing website block. parallel rdap + urlscans + firecrawl.
 
+    chosen_url may be one listed url, a list of up to MAX_WEBSITE_PICKS
+    listed urls, or omitted when exactly one eligible site exists.
     missing pieces are just omitted. total wall clock capped by timeout.
     """
     coin: dict[str, Any]
@@ -221,21 +373,68 @@ def fetch_website(
     if not website_eligible(coin):
         return "website: unavailable"
 
-    url = str(coin.get("website") or "").strip()
-    if not url:
+    # focus may have skipped resolve on the metadata website
+    coin_site = str(coin.get("website") or "").strip()
+    if coin_site and not coin.get("website_resolved"):
+        coin = prepare_coin_website(coin)
+
+    try:
+        picks = pick_website_targets(coin, chosen_url)
+    except ValueError:
+        return "website: unavailable"
+    if not picks:
         return "website: unavailable"
 
-    # focus should already have resolved; only expand if somehow skipped
-    original = str(coin.get("website_original") or "").strip() or None
-    if not coin.get("website_resolved"):
-        prepared = prepare_coin_website(coin)
-        if not website_eligible(prepared):
-            return "website: unavailable"
-        url = str(prepared.get("website") or "").strip()
-        original = str(prepared.get("website_original") or "").strip() or None
+    deadline = time.monotonic() + max(1.0, float(timeout))
+    blocks: list[str] = []
+    for i, row in enumerate(picks):
+        rem = deadline - time.monotonic()
+        if rem <= 0.4:
+            break
+        url = str(row.get("url") or "").strip()
         if not url:
-            return "website: unavailable"
+            continue
+        # metadata shortener only applies when scanning the coin website
+        original = None
+        if _norm(url) == _norm(coin.get("website")):
+            original = str(coin.get("website_original") or "").strip() or None
+        # split remaining budget across leftover sites
+        left = len(picks) - i
+        per = max(2.0, rem / max(1, left))
+        result = _scan_one_website(
+            url,
+            original_url=original,
+            source=str(row.get("source") or "").strip() or None,
+            url_scans_key=url_scans_key,
+            firecrawl_key=firecrawl_key,
+            ledger_path=ledger_path,
+            timeout=per,
+        )
+        block = website_text(result, explain=explain, multi=len(picks) > 1)
+        if block and block != "website: unavailable":
+            # website_text prefixes "website:\n" — strip for multi join
+            if block.startswith("website:\n"):
+                block = block[len("website:\n") :]
+            blocks.append(block)
 
+    if not blocks:
+        return "website: unavailable"
+    if len(blocks) == 1:
+        return "website:\n" + blocks[0]
+    return "website:\n" + "\n---\n".join(blocks)
+
+
+def _scan_one_website(
+    url: str,
+    *,
+    original_url: str | None,
+    source: str | None,
+    url_scans_key: str,
+    firecrawl_key: str,
+    ledger_path: Path | None,
+    timeout: float,
+) -> dict[str, Any]:
+    """one listed url → rdap + urlscans + firecrawl under a local deadline."""
     deadline = time.monotonic() + max(1.0, float(timeout))
     host = _host(url)
     aged_domain = _registrable_domain(host) if host else None
@@ -292,9 +491,10 @@ def fetch_website(
             elif kind == "fc" and isinstance(val, str) and val.strip():
                 summary = val.strip()
 
-    result = {
+    return {
         "final_url": url,
-        "original_url": original,
+        "original_url": original_url,
+        "source": source,
         "domain_age_days": age_days,
         "aged_domain": aged_domain,
         "scan_verdict": (scan or {}).get("verdict"),
@@ -303,26 +503,29 @@ def fetch_website(
         "scan_reasons": _reasons_text((scan or {}).get("reasons")),
         "summary": summary,
     }
-    return website_text(result, explain=explain)
 
 
-def website_text(result: dict[str, Any] | None, *, explain: bool = False) -> str:
+def website_text(
+    result: dict[str, Any] | None,
+    *,
+    explain: bool = False,
+    multi: bool = False,
+) -> str:
     """format agent block; drop missing fields silently."""
     data = result if isinstance(result, dict) else {}
     lines: list[str] = []
 
     final = str(data.get("final_url") or "").strip()
     original = str(data.get("original_url") or "").strip()
+    source = str(data.get("source") or "").strip()
     if final:
         if original and _norm(original) != _norm(final):
-            if explain:
-                lines.append(
-                    f"final_url: {final} (redirected from {original})"
-                )
-            else:
-                lines.append(f"final_url: {final} (redirected from {original})")
+            lines.append(f"final_url: {final} (redirected from {original})")
         else:
             lines.append(f"final_url: {final}")
+    if source and (multi or source != "project website linked in metadata"):
+        # source note helps when several sites came from an x post
+        lines.append(f"source: {source}")
 
     age = data.get("domain_age_days")
     aged = str(data.get("aged_domain") or "").strip()

@@ -41,9 +41,17 @@ from archetype.tools.safety import fetch_safety
 from archetype.tools.wallets import fetch_wallets, wallets_text
 from archetype.tools.website import (
     fetch_website,
+    pick_website_targets,
     prepare_coin_website,
     showable_website,
+    url_gates_pass,
     website_eligible,
+)
+from archetype.tools.x_context import (
+    prepare_coin_x,
+    x_card_lines,
+    x_site_lines,
+    x_urls_changed,
 )
 from archetype.tools.price_change import since_last_line, since_last_peek
 from archetype.llm.tools_catalog import CALLABLE_TOOLS
@@ -196,13 +204,48 @@ async def _prepare_focus_website(
         log.warning("website prepare failed %s: %s", mint[:8] if mint else "?", exc)
         prepared = dict(coin)
         prepared["website_resolved"] = True
-        prepared["website_gate_ok"] = website_eligible(prepared)
+        # metadata website gate only — x_sites can still unlock the tool
+        prepared["website_gate_ok"] = url_gates_pass(
+            str(prepared.get("website") or ""), prepared
+        )
     ledger = getattr(deps.tools, "ledger_path", None)
     if ledger is not None and mint:
         try:
             update_latest_coin_info(ledger, mint, prepared)
         except Exception:  # noqa: BLE001
             log.debug("website prepare persist failed", exc_info=True)
+    return prepared
+
+
+async def _prepare_focus_x(
+    deps: LoopDeps,
+    mint: str,
+    coin: dict[str, Any],
+) -> dict[str, Any]:
+    """
+    pull linked tweet / profile onto the coin before first think.
+
+    omit-on-failure — hung fxtwitter shouldnt stall focus forever.
+    """
+    if not isinstance(coin, dict):
+        return {}
+    ledger = getattr(deps.tools, "ledger_path", None)
+    try:
+        prepared = await asyncio.to_thread(
+            prepare_coin_x,
+            coin,
+            ledger_path=ledger,
+            timeout=8.0,
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.warning("x prepare failed %s: %s", mint[:8] if mint else "?", exc)
+        prepared = dict(coin)
+        prepared["x_prepared"] = True
+    if ledger is not None and mint:
+        try:
+            update_latest_coin_info(ledger, mint, prepared)
+        except Exception:  # noqa: BLE001
+            log.debug("x prepare persist failed", exc_info=True)
     return prepared
 
 
@@ -218,7 +261,7 @@ def _rewrite_opening_website(deps: LoopDeps, mint: str, coin: dict[str, Any]) ->
     if not opening:
         return
 
-    # drop old socials/website lines, then re-insert gated ones after symbol
+    # leave site: lines alone — x rewrite owns those
     base = [
         ln
         for ln in opening.splitlines()
@@ -228,7 +271,8 @@ def _rewrite_opening_website(deps: LoopDeps, mint: str, coin: dict[str, Any]) ->
     shown: list[str] = []
     if isinstance(socials, list):
         shown = [str(s) for s in socials]
-        if not website_eligible(coin):
+        # socials name list: hide website when the metadata url is gated out
+        if not showable_website(coin):
             shown = [s for s in shown if s != "website"]
     site = showable_website(coin)
     insert: list[str] = []
@@ -253,6 +297,56 @@ def _rewrite_opening_website(deps: LoopDeps, mint: str, coin: dict[str, Any]) ->
         deps.memory.set_opening(mint, "\n".join(out))
     except Exception:  # noqa: BLE001
         log.debug("opening website rewrite failed", exc_info=True)
+
+
+def _rewrite_opening_x(deps: LoopDeps, mint: str, coin: dict[str, Any]) -> None:
+    """after x prepare / dex x fill, patch tweet + site lines on the opening."""
+    if not mint:
+        return
+    try:
+        window = deps.memory.prompt_window(mint)
+        opening = (getattr(window, "opening", None) or "").strip()
+    except Exception:  # noqa: BLE001
+        return
+    if not opening:
+        return
+
+    drop_prefixes = (
+        "tweet:",
+        "tweet_chain:",
+        "x_name:",
+        "x_handle:",
+        "x_profile:",
+        "site:",
+    )
+    base = [
+        ln
+        for ln in opening.splitlines()
+        if not any(ln.startswith(p) for p in drop_prefixes)
+    ]
+    insert = list(x_site_lines(coin)) + list(x_card_lines(coin))
+
+    # park after website: / socials: / symbol: (first match in that priority)
+    anchor = "symbol:"
+    for key in ("website:", "socials:", "symbol:"):
+        if any(ln.startswith(key) for ln in base):
+            anchor = key
+            break
+
+    out: list[str] = []
+    placed = False
+    for ln in base:
+        out.append(ln)
+        if not placed and ln.startswith(anchor) and insert:
+            out.extend(insert)
+            placed = True
+    if not placed and insert:
+        out.extend(insert)
+
+    try:
+        deps.memory.set_opening(mint, "\n".join(out))
+    except Exception:  # noqa: BLE001
+        log.debug("opening x rewrite failed", exc_info=True)
 
 
 def _label_action(action: str | None, phase: str) -> str:
@@ -732,9 +826,10 @@ async def _pop(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
         }
     # a crashed pass may still have turns. keep them before we wipe the coin.
     _flush_transcript(deps, mint, "", "unfinished")
-    # expand website redirects + gate before the agent sees the card
+    # expand website redirects + gate, then linked x context, before first think
     if isinstance(coin, dict):
         coin = await _prepare_focus_website(deps, mint, coin)
+        coin = await _prepare_focus_x(deps, mint, coin)
     deps.memory.begin_focus(mint)
     deps.tools.set_focus("free", mint)
     _clear_tool_focus(deps)
@@ -824,12 +919,19 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
     opening = (getattr(window, "opening", None) or "").strip()
     onchain = ""
     if not opening:
-        # safety net if focus skipped prepare (or website still unresolved)
-        if isinstance(coin, dict) and str(coin.get("website") or "").strip() and not coin.get(
-            "website_resolved"
-        ):
-            coin = await _prepare_focus_website(deps, mint, coin)
-            state = {**state, "coin": coin}
+        # safety net if focus skipped prepare (or website / x still unresolved)
+        if isinstance(coin, dict):
+            changed = False
+            if str(coin.get("website") or "").strip() and not coin.get(
+                "website_resolved"
+            ):
+                coin = await _prepare_focus_website(deps, mint, coin)
+                changed = True
+            if not coin.get("x_prepared"):
+                coin = await _prepare_focus_x(deps, mint, coin)
+                changed = True
+            if changed:
+                state = {**state, "coin": coin}
         is_otc = bool(isinstance(coin, dict) and coin.get("otc"))
         snapshot = await asyncio.to_thread(_coin_snapshot, mint, deps, is_otc)
         opening = render_coin_block(
@@ -893,6 +995,15 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
                 f"tool:{decision.tool} is on cooldown this think; "
                 "pick another tool or decide"
             )
+        if decision.tool == "website":
+            # must name listed site(s) when several exist; cap 3; no inventing
+            try:
+                pick_website_targets(
+                    coin if isinstance(coin, dict) else {},
+                    decision.urls,
+                )
+            except ValueError as exc:
+                raise DecisionInvalid(str(exc)) from exc
         require_post_vamp_reasoning(decision, after_vamp=after_vamp)
     except (DecisionInvalid, Exception) as exc:  # noqa: BLE001
         raw = exc_text(exc)
@@ -1225,6 +1336,7 @@ async def _apply(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
                 decision.tool,
                 decision.reasoning,
                 coin if isinstance(coin, dict) else {},
+                chosen_url=decision.urls,
             )
         else:
             deps.suppress_tool = None
@@ -1274,6 +1386,7 @@ async def _apply(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
                 decision.tool,
                 decision.reasoning,
                 coin if isinstance(coin, dict) else {},
+                chosen_url=decision.urls,
             )
         else:
             deps.suppress_tool = None
@@ -1521,12 +1634,14 @@ async def _fetch_tool_into_memory(
     coin: dict[str, Any],
     *,
     prior_events: list[Any] | None = None,
+    chosen_url: str | list[str] | None = None,
 ) -> dict[str, Any]:
     """
     http fetch for one research tool → focus memory + live feed.
 
     sets suppress_tool so the next think omits this tool from the catalogue.
     returns possibly updated coin dict (dex may merge links).
+    chosen_url is for website: one listed url or a short list (max 3).
     """
     prior = list(prior_events or [])
     if not prior:
@@ -1543,6 +1658,7 @@ async def _fetch_tool_into_memory(
         explain = not any(getattr(ev, "kind", "") == "metrics" for ev in prior)
     coin_out = dict(coin or {})
     if kind == "dex":
+        before = dict(coin_out)
         read = await asyncio.to_thread(fetch_dex, mint)
         text = dex_text(read, explain)
         coin_out = merge_dex_links(coin_out, read)
@@ -1553,6 +1669,21 @@ async def _fetch_tool_into_memory(
             except Exception:  # noqa: BLE001
                 log.debug("dex website prepare failed", exc_info=True)
             _rewrite_opening_website(deps, mint, coin_out)
+        # same trigger as website: only when this dex call added/changed an x url
+        if x_urls_changed(before, coin_out):
+            coin_out.pop("x_prepared", None)
+            coin_out.pop("x_fingerprint", None)
+            try:
+                coin_out = await asyncio.to_thread(
+                    prepare_coin_x,
+                    coin_out,
+                    ledger_path=getattr(deps.tools, "ledger_path", None),
+                    timeout=8.0,
+                )
+            except Exception:  # noqa: BLE001
+                log.debug("dex x prepare failed", exc_info=True)
+                coin_out["x_prepared"] = True
+            _rewrite_opening_x(deps, mint, coin_out)
         ledger = getattr(deps.tools, "ledger_path", None)
         if ledger is not None:
             update_latest_coin_info(ledger, mint, coin_out)
@@ -1561,7 +1692,9 @@ async def _fetch_tool_into_memory(
     elif kind == "safety":
         text = await asyncio.to_thread(_safety, mint, explain)
     elif kind == "website":
-        text = await asyncio.to_thread(_website, coin_out, explain)
+        text = await asyncio.to_thread(
+            _website, coin_out, explain, chosen_url
+        )
     else:
         text = await asyncio.to_thread(_onchain_metrics, mint, explain)
     deps.memory.append_event(
@@ -1646,6 +1779,7 @@ async def _run_agent_tool(
         decision.reasoning,
         coin,
         prior_events=list(getattr(window, "events", None) or []),
+        chosen_url=decision.urls,
     )
     return _with_peek(
         {
@@ -1724,8 +1858,12 @@ def _wallets(mint: str, explain: bool = False) -> str:
         return "wallets: unavailable"
 
 
-def _website(coin: dict[str, Any], explain: bool = False) -> str:
-    """domain age + urlscans + firecrawl summary for the gated website url."""
+def _website(
+    coin: dict[str, Any],
+    explain: bool = False,
+    chosen_url: str | list[str] | None = None,
+) -> str:
+    """domain age + urlscans + firecrawl summary for listed website url(s)."""
     try:
         from archetype.config import get_settings
 
@@ -1737,6 +1875,7 @@ def _website(coin: dict[str, Any], explain: bool = False) -> str:
             ledger_path=settings.resolved_trading_ledger_db(),
             explain=explain,
             timeout=15.0,
+            chosen_url=chosen_url,
         )
     except Exception as exc:  # noqa: BLE001
         log.warning("website tool failed: %s", exc)

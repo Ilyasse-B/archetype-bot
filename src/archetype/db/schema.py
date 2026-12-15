@@ -197,6 +197,14 @@ CREATE TABLE IF NOT EXISTS urlscans_cache (
     updated_at REAL NOT NULL
 );
 
+-- fxtwitter status / profile extracts for the coin card
+CREATE TABLE IF NOT EXISTS x_cache (
+    cache_key TEXT PRIMARY KEY,
+    payload_json TEXT,
+    ok INTEGER NOT NULL,
+    updated_at REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS blacklist (
     mint TEXT PRIMARY KEY,
     reason TEXT,

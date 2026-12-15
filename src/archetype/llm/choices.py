@@ -55,6 +55,14 @@ def decision_format(
         "properties": {
             "action": {"type": "string", "enum": actions},
             "tool": {"type": "string", "enum": tools},
+            # singular or list — coerce merges url into urls (max 3 listed)
+            "url": {"type": "string"},
+            "urls": {
+                "type": "array",
+                "items": {"type": "string"},
+                "minItems": 1,
+                "maxItems": 3,  # keep in sync with website.MAX_WEBSITE_PICKS
+            },
             "narrative": {"type": "string"},
             "reasoning": reasoning_schema,
             "profit_pct": {"type": "number", "exclusiveMinimum": 0},

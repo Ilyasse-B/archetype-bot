@@ -53,19 +53,26 @@ def render_coin_block(
     add("name", coin.get("name"), "display name")
     add("symbol", coin.get("symbol"), "ticker")
 
-    from archetype.tools.website import showable_website, website_eligible
+    from archetype.tools.website import showable_website
 
     socials = coin.get("socials_present") or []
     if isinstance(socials, list) and socials:
-        # hide "website" in the name list when the url itself is gated out
+        # hide "website" in the name list when the metadata url is gated out
         shown = list(socials)
-        if not website_eligible(coin):
+        if not showable_website(coin):
             shown = [s for s in shown if str(s) != "website"]
         if shown:
             add("socials", ", ".join(str(s) for s in shown), "linked socials we found")
     site = showable_website(coin)
     if site:
         add("website", site, "project website linked in metadata")
+
+    from archetype.tools.x_context import x_card_lines, x_site_lines
+
+    for ln in x_site_lines(coin):
+        lines.append(ln)
+    for ln in x_card_lines(coin):
+        lines.append(ln)
 
     amm = coin.get("amm") or _amm_from_venue(coin.get("venue"))
     add("amm", amm, "graduated AMM (pumpswap, raydium, or meteora)")
