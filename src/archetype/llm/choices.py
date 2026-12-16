@@ -22,8 +22,9 @@ def decision_format(
     """
     ollama grammar for one decision.
 
-    action is optional (tool-only replies). tool is optional (action-only).
-    at least one must be present — enforced in ThinkDecision after parse.
+    every reply must carry an action or a tool (see _split_branches), so tool-only
+    and action-only both work but a reply with neither can't be sampled. the
+    ThinkDecision check after parse stays as a backstop.
 
     before a buy, the grammar still requires both percents so a 3b cannot
     omit them; wait/reject/tool-only get those numbers stripped afterwards.
@@ -38,10 +39,6 @@ def decision_format(
         tools = list(CALLABLE_TOOLS)
     else:
         tools = [t for t in allowed_tools if t in CALLABLE_TOOLS]
-    # empty enum breaks some grammars — keep at least a placeholder the
-    # validator will reject if somehow used while everything is suppressed
-    if not tools:
-        tools = ["metrics"]
 
     required = ["reasoning"]
     # a 3b skips optional keys. force the two levels while it can still buy.
@@ -76,28 +73,43 @@ def decision_format(
         },
         "required": required,
     }
-    if "ai" not in tools:
-        return schema
-    return _split_ai_branch(schema, tools)
+    return _split_branches(schema, tools)
 
 
-def _split_ai_branch(schema: dict[str, Any], tools: list[str]) -> dict[str, Any]:
+def _split_branches(schema: dict[str, Any], tools: list[str]) -> dict[str, Any]:
     """
-    two shapes in one grammar: any tool except ai, or tool "ai" with a question.
+    every reply has to carry an action or a tool, enforced by the grammar itself.
 
-    question is optional everywhere else, and a 3b skips optional keys. so once it
-    writes "tool":"ai" the grammar makes it write a question too.
+    a 3b skips optional keys and used to send only reasoning + narrative, which the
+    parser then threw out. so the grammar is `anyOf` these shapes:
+      a) action is required (a non-ai tool may ride along)
+      b) a non-ai tool is required (action optional, so tool-only works)
+      c) tool "ai" with a required question (action optional)
+    the question is optional elsewhere, hence the separate ai shape.
     """
     others = [t for t in tools if t != "ai"]
-    plain = json.loads(json.dumps(schema))
+
+    def branch(**changes: Any) -> dict[str, Any]:
+        out = json.loads(json.dumps(schema))
+        out["required"] = [*schema["required"], *changes.get("add_required", [])]
+        if "tool_enum" in changes:
+            out["properties"]["tool"]["enum"] = changes["tool_enum"]
+        elif changes.get("drop_tool"):
+            out["properties"].pop("tool")
+        return out
+
+    shapes = [
+        branch(add_required=["action"], tool_enum=others)
+        if others
+        else branch(add_required=["action"], drop_tool=True)
+    ]
     if others:
-        plain["properties"]["tool"]["enum"] = others
-    else:
-        plain["properties"].pop("tool")
-    with_ai = json.loads(json.dumps(schema))
-    with_ai["properties"]["tool"]["enum"] = ["ai"]
-    with_ai["required"] = [*schema["required"], "tool", "question"]
-    return {"anyOf": [plain, with_ai]}
+        shapes.append(branch(add_required=["tool"], tool_enum=others))
+    if "ai" in tools:
+        shapes.append(branch(add_required=["tool", "question"], tool_enum=["ai"]))
+    if len(shapes) == 1:
+        return shapes[0]
+    return {"anyOf": shapes}
 
 
 def decision_from_message(msg: Any, *, required_sol: float | None) -> ThinkDecision:
