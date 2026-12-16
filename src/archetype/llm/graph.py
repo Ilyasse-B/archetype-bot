@@ -39,6 +39,7 @@ from archetype.tools.dex import dex_text, fetch_dex, merge_dex_links
 from archetype.tools.onchain import fetch_onchain_metrics
 from archetype.tools.safety import fetch_safety
 from archetype.tools.wallets import fetch_wallets, wallets_text
+from archetype.tools.ai_ask import ask_ai, pick_ai_urls
 from archetype.tools.website import (
     fetch_website,
     pick_website_targets,
@@ -122,8 +123,14 @@ class LoopDeps:
     focus_hook: Callable[[str, str | None, dict[str, Any] | None], None] | None = None
     # one-think tool cooldown — omitted from next catalogue + grammar
     suppress_tool: str | None = None
+    # ai tool stays out of the catalogue until this many other tool calls have run
+    ai_cooldown: int = 0
     # bare wait/hold pacing override (seconds); AgentLoop reads then clears
     next_delay_sec: float | None = None
+
+
+# after an ai call, the agent has to run this many other tools before ai is back
+AI_COOLDOWN_CALLS = 2
 
 
 def _fmt_num(val: float) -> str:
@@ -176,9 +183,12 @@ def _allowed_tools(
     deps: LoopDeps,
     coin: dict[str, Any] | None = None,
 ) -> list[str]:
-    """callable tools minus one-think suppress and coin-gated website."""
+    """callable tools minus one-think suppress, ai cooldown, and coin-gated website."""
     skip = (deps.suppress_tool or "").strip()
     out = [t for t in CALLABLE_TOOLS if t != skip]
+    # ai is still cooling down — just leave it out, no note to the agent
+    if deps.ai_cooldown > 0:
+        out = [t for t in out if t != "ai"]
     if "website" in out and not website_eligible(coin):
         out = [t for t in out if t != "website"]
     return out
@@ -491,6 +501,7 @@ def _clear_vamp(deps: LoopDeps) -> None:
 def _clear_tool_focus(deps: LoopDeps) -> None:
     """drop tool cooldown + wait pacing when focus ends."""
     deps.suppress_tool = None
+    deps.ai_cooldown = 0
     deps.next_delay_sec = None
 
 
@@ -1004,6 +1015,12 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
                 )
             except ValueError as exc:
                 raise DecisionInvalid(str(exc)) from exc
+        if decision.tool == "ai":
+            # question is checked in the schema. urls are optional but must be listed.
+            try:
+                pick_ai_urls(coin if isinstance(coin, dict) else {}, decision.urls)
+            except ValueError as exc:
+                raise DecisionInvalid(str(exc)) from exc
         require_post_vamp_reasoning(decision, after_vamp=after_vamp)
     except (DecisionInvalid, Exception) as exc:  # noqa: BLE001
         raw = exc_text(exc)
@@ -1337,6 +1354,7 @@ async def _apply(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
                 decision.reasoning,
                 coin if isinstance(coin, dict) else {},
                 chosen_url=decision.urls,
+                question=decision.question,
             )
         else:
             deps.suppress_tool = None
@@ -1387,6 +1405,7 @@ async def _apply(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
                 decision.reasoning,
                 coin if isinstance(coin, dict) else {},
                 chosen_url=decision.urls,
+                question=decision.question,
             )
         else:
             deps.suppress_tool = None
@@ -1635,13 +1654,15 @@ async def _fetch_tool_into_memory(
     *,
     prior_events: list[Any] | None = None,
     chosen_url: str | list[str] | None = None,
+    question: str | None = None,
 ) -> dict[str, Any]:
     """
     http fetch for one research tool → focus memory + live feed.
 
     sets suppress_tool so the next think omits this tool from the catalogue.
     returns possibly updated coin dict (dex may merge links).
-    chosen_url is for website: one listed url or a short list (max 3).
+    chosen_url is for website / ai: one listed url or a short list (max 3).
+    question is only for ai.
     """
     prior = list(prior_events or [])
     if not prior:
@@ -1695,13 +1716,17 @@ async def _fetch_tool_into_memory(
         text = await asyncio.to_thread(
             _website, coin_out, explain, chosen_url
         )
+    elif kind == "ai":
+        text = await asyncio.to_thread(_ai, coin_out, mint, question, chosen_url)
     else:
         text = await asyncio.to_thread(_onchain_metrics, mint, explain)
-    deps.memory.append_event(
-        mint,
-        kind,
-        {"text": text, "reasoning": reasoning},
-    )
+    payload: dict[str, Any] = {"text": text, "reasoning": reasoning}
+    extra: dict[str, Any] = {}
+    if kind == "ai":
+        # keep what was asked next to the answer so the next think can read both
+        payload["question"] = " ".join(str(question or "").split())
+        extra["question"] = payload["question"]
+    deps.memory.append_event(mint, kind, payload)
     log.info("%s %s", kind.upper(), mint)
     _emit(
         deps,
@@ -1711,8 +1736,14 @@ async def _fetch_tool_into_memory(
         symbol=coin_out.get("symbol") or "",
         text=text,
         reasoning=reasoning,
+        **extra,
     )
     deps.suppress_tool = kind
+    # ai restarts its cooldown. any other tool counts one step toward ai coming back
+    if kind == "ai":
+        deps.ai_cooldown = AI_COOLDOWN_CALLS
+    elif deps.ai_cooldown > 0:
+        deps.ai_cooldown -= 1
     deps.next_delay_sec = None
     return coin_out
 
@@ -1780,6 +1811,7 @@ async def _run_agent_tool(
         coin,
         prior_events=list(getattr(window, "events", None) or []),
         chosen_url=decision.urls,
+        question=decision.question,
     )
     return _with_peek(
         {
@@ -1807,6 +1839,11 @@ def _event_line(ev: Any) -> str:
     ):
         # the block already starts with safety: / dex: / wallets: / vamp: / website:.
         return str(payload.get("text") or "").strip() or f"{kind}:"
+    if kind == "ai" and isinstance(payload, dict):
+        asked = str(payload.get("question") or "").strip()
+        text = str(payload.get("text") or "").strip() or "ai: unavailable"
+        # show the question so the answer has context on the next think
+        return (f"- ai asked: {asked[:200]}\n" if asked else "") + text
     if kind == "metrics" and isinstance(payload, dict):
         why = str(payload.get("reasoning") or "").strip()
         text = str(payload.get("text") or "").strip()
@@ -1880,6 +1917,36 @@ def _website(
     except Exception as exc:  # noqa: BLE001
         log.warning("website tool failed: %s", exc)
         return "website: unavailable"
+
+
+def _ai(
+    coin: dict[str, Any],
+    mint: str,
+    question: str | None,
+    chosen_url: str | list[str] | None = None,
+) -> str:
+    """one groq web lookup for the agent's question. logs everything it does."""
+    try:
+        from archetype.config import get_settings
+
+        settings = get_settings()
+        urls = pick_ai_urls(coin, chosen_url)
+        return ask_ai(
+            question,
+            urls,
+            api_key=settings.groq_api_key,
+            model=settings.ai_model,
+            fallback_model=settings.ai_model_fallback,
+            log_path=settings.data_dir / "ai_tool_calls.jsonl",
+            log_context={
+                "mint": mint,
+                "name": coin.get("name"),
+                "symbol": coin.get("symbol"),
+            },
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.warning("ai tool failed %s: %s", mint, exc)
+        return "ai: unavailable"
 
 
 def _onchain_metrics(mint: str, explain: bool = False) -> str:

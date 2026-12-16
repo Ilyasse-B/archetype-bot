@@ -50,7 +50,7 @@ def decision_format(
     reasoning_schema: dict[str, Any] = {"type": "string"}
     if after_vamp:
         reasoning_schema["minLength"] = 1
-    return {
+    schema: dict[str, Any] = {
         "type": "object",
         "properties": {
             "action": {"type": "string", "enum": actions},
@@ -63,6 +63,8 @@ def decision_format(
                 "minItems": 1,
                 "maxItems": 3,  # keep in sync with website.MAX_WEBSITE_PICKS
             },
+            # only meaningful with tool:"ai". coerce drops it for other tools.
+            "question": {"type": "string"},
             "narrative": {"type": "string"},
             "reasoning": reasoning_schema,
             "profit_pct": {"type": "number", "exclusiveMinimum": 0},
@@ -74,6 +76,28 @@ def decision_format(
         },
         "required": required,
     }
+    if "ai" not in tools:
+        return schema
+    return _split_ai_branch(schema, tools)
+
+
+def _split_ai_branch(schema: dict[str, Any], tools: list[str]) -> dict[str, Any]:
+    """
+    two shapes in one grammar: any tool except ai, or tool "ai" with a question.
+
+    question is optional everywhere else, and a 3b skips optional keys. so once it
+    writes "tool":"ai" the grammar makes it write a question too.
+    """
+    others = [t for t in tools if t != "ai"]
+    plain = json.loads(json.dumps(schema))
+    if others:
+        plain["properties"]["tool"]["enum"] = others
+    else:
+        plain["properties"].pop("tool")
+    with_ai = json.loads(json.dumps(schema))
+    with_ai["properties"]["tool"]["enum"] = ["ai"]
+    with_ai["required"] = [*schema["required"], "tool", "question"]
+    return {"anyOf": [plain, with_ai]}
 
 
 def decision_from_message(msg: Any, *, required_sol: float | None) -> ThinkDecision:

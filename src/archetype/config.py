@@ -60,6 +60,10 @@ class Settings(BaseSettings):
     # website tool — urlscans legitimacy + firecrawl page summary
     url_scans_api_key: str = ""
     firecrawl_api_key: str = ""
+    # ai question tool — groq key + models. 120b is only a usage-limit backup for 20b.
+    groq_api_key: str = ""
+    ai_model: str = "openai/gpt-oss-20b"
+    ai_model_fallback: str = "openai/gpt-oss-120b"
 
     # local llm (phase 4) — one model, one call at a time
     ollama_base_url: str = "http://127.0.0.1:11434"
@@ -135,6 +139,9 @@ def get_settings() -> Settings:
         "birdeye_api_key",
         "url_scans_api_key",
         "firecrawl_api_key",
+        "groq_api_key",
+        "ai_model",
+        "ai_model_fallback",
         "ollama_base_url",
         "ollama_model",
         "ollama_timeout_sec",

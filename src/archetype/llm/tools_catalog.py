@@ -15,6 +15,7 @@ CALLABLE_TOOLS: tuple[str, ...] = (
     "dex",
     "wallets",
     "website",
+    "ai",
 )
 
 _TOOL_ALIASES = {
@@ -26,6 +27,8 @@ _TOOL_ALIASES = {
     "tracked_wallets": "wallets",
     "site": "website",
     "web": "website",
+    "ask": "ai",
+    "ask_ai": "ai",
 }
 
 # one-line blurbs + ranks (catalogue text)
@@ -53,6 +56,14 @@ _TOOL_LINES: dict[str, str] = {
         "or a site linked in an X post), call for domain age, a light legitimacy scan, "
         "and a short page summary. If more than one website/site line is on the card, "
         "set \"urls\" to 1-3 of those listed urls (or \"url\" for one). Only card urls."
+    ),
+    "ai": (
+        "ai - 0.5 - ask one short, specific question to learn more about what is behind "
+        "the coin: the meme, a person or event it references, recent news, a stat, or "
+        "what a term means. A web lookup answers in a few lines. It is for understanding "
+        "the narrative — do not ask it for trading advice or what to do (buy, sell, "
+        "hold, levels). Put the question in \"question\". Optional \"urls\" (1-3 "
+        "website/site lines from the card) lets it read those pages."
     ),
 }
 
@@ -141,5 +152,10 @@ def build_tools_section(
         lines.append(
             '{"tool":"website","urls":["https://example.com/a","https://example.com/b"],'
             '"reasoning":"why these listed pages matter"}'
+        )
+    if "ai" in allowed:
+        lines.append(
+            '{"tool":"ai","question":"your short question about the topic behind the coin",'
+            '"reasoning":"why this question helps you understand the coin"}'
         )
     return "\n".join(lines)

@@ -8,7 +8,7 @@ The project is in progress.
 
 **Already built:** a LangGraph agent loop on local Ollama `llama3.2:3b` (buy, reject, wait, hold, revise TP/SL, sell, thesis), migration ingest, deterministic filters (including Birdeye global-fees on every venue), paper trading across the supported AMMs, live peek / market-cap move since last peek, safety and Dexscreener checks, tracked wallets (KOL holder tool), OTC desks lookups, and a separate localhost demo viewer around the daemon.
 
-**Still to do:** finish the remaining agent tools (vamp, backlog peek, website, X, Gemini, and others), then refine the daemon and agent so they can run reliably for longer stretches.
+**Still to do:** finish the remaining agent tools (callable X; backlog peek skipped; vamp / website / X card / AI question tool are in), then refine the daemon and agent so they can run reliably for longer stretches.
 
 **After that:** leave the agent running to collect trading data, then train the model on that record (e.g. LoRA) so the weights get better at the job.
 
@@ -35,7 +35,7 @@ uv sync
 cp .env.example .env
 ```
 
-Fill `ARCHETYPE_HELIUS_API_KEY`, `ARCHETYPE_SOLANA_TRACKER_API_KEY`, and `ARCHETYPE_BIRDEYE_API_KEY` in `.env`.
+Fill `ARCHETYPE_HELIUS_API_KEY`, `ARCHETYPE_SOLANA_TRACKER_API_KEY`, and `ARCHETYPE_BIRDEYE_API_KEY` in `.env`. For the website tool also set `ARCHETYPE_URL_SCANS_API_KEY` and `ARCHETYPE_FIRECRAWL_API_KEY`. For the AI question tool set `ARCHETYPE_GROQ_API_KEY` (Groq). `ARCHETYPE_GEMINI_API_KEY` is optional and unused in v1.
 
 ## Run
 
@@ -99,5 +99,5 @@ uv run archetype demo          # http://127.0.0.1:8787/
 | vamp | Copycat alert vs focus (interrupt; not callable) | complete |
 | website | Domain age / URLScans / Firecrawl summary | complete |
 | X | Linked account / crowd / X metrics | not yet complete |
-| Gemini | Ask-anything narrative / news lookup | not yet complete |
+| AI (`ai`) | Ask-anything narrative / news lookup (Groq web) | complete |
 

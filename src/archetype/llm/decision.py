@@ -14,13 +14,13 @@ from pydantic import BaseModel, Field, ValidationError, field_validator, model_v
 
 from archetype.llm.tools_catalog import CALLABLE_TOOLS, is_callable_tool, norm_tool_name
 
-# keep in sync with archetype.tools.website.MAX_WEBSITE_PICKS
+# keep in sync with archetype.tools.website.MAX_WEBSITE_PICKS / ai_ask.MAX_AI_URLS
 _MAX_WEBSITE_URLS = 3
 
 # trade / phase verbs only — never metrics/safety/dex/wallets
 ThinkAction = Literal["reject", "hold", "buy", "revise_tpsl", "sell"]
 
-AgentTool = Literal["metrics", "safety", "dex", "wallets", "website"]
+AgentTool = Literal["metrics", "safety", "dex", "wallets", "website", "ai"]
 
 # tool is named set_tpsl; plan action is revise_tpsl. same thing.
 # wait (searching) is stored as hold; the loop labels it wait before buy.
@@ -42,8 +42,10 @@ class ThinkDecision(BaseModel):
     action: ThinkAction | None = None
     # optional research fetch; result lands on the next think
     tool: AgentTool | None = None
-    # optional listed site(s) for website tool — 1..3 card urls, no inventing
+    # optional listed site(s) for website / ai tool — 1..3 card urls, no inventing
     urls: list[str] | None = None
+    # the ai tool's one short question. only used with tool:"ai"
+    question: str | None = None
     # blank means "keep the narrative we already have"
     narrative: str = ""
     reasoning: str = Field(..., min_length=1, description="why this reply")
@@ -97,6 +99,16 @@ class ThinkDecision(BaseModel):
             return value.strip()
         return value
 
+    @field_validator("question", mode="before")
+    @classmethod
+    def _strip_question(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            text = " ".join(value.split())
+            return text or None
+        raise ValueError("question must be a string")
+
     @field_validator("urls", mode="before")
     @classmethod
     def _norm_urls(cls, value: Any) -> Any:
@@ -123,12 +135,14 @@ class ThinkDecision(BaseModel):
     def _fields_for_action(self) -> ThinkDecision:
         if self.action is None and self.tool is None:
             raise ValueError("set action, tool, or both")
-        if self.urls and self.tool != "website":
-            raise ValueError('urls is only for tool:"website"')
+        if self.urls and self.tool not in ("website", "ai"):
+            raise ValueError('urls is only for tool:"website" or tool:"ai"')
         if self.urls is not None and len(self.urls) > _MAX_WEBSITE_URLS:
             raise ValueError(
-                f"website urls cap is {_MAX_WEBSITE_URLS} listed sites per call"
+                f"{self.tool} urls cap is {_MAX_WEBSITE_URLS} listed sites per call"
             )
+        if self.tool == "ai" and not self.question:
+            raise ValueError("ai needs a question")
         if self.action == "buy":
             missing = [
                 name
@@ -231,6 +245,8 @@ def _is_echo(text: str) -> bool:
             "take-profit",
             "stop-loss",
             'use tool:',
+            "ai needs a question",
+            "set question",
         )
     )
 
@@ -283,7 +299,13 @@ def _coerce_payload(data: dict[str, Any]) -> dict[str, Any]:
             if n is None or n <= 0:
                 out.pop(key, None)
 
-    # website picks: accept singular "url" or "urls" list → always "urls"
+    # question only means something for the ai tool. a 3b sometimes sets it anyway.
+    if out.get("tool") != "ai":
+        out.pop("question", None)
+    elif out.get("question") is not None and not isinstance(out.get("question"), str):
+        out.pop("question", None)
+
+    # website / ai picks: accept singular "url" or "urls" list → always "urls"
     raw_urls = out.get("urls")
     raw_url = out.get("url")
     merged: list[str] = []
@@ -319,9 +341,16 @@ def coach_text(raw: str) -> str:
     if "use tool:" in low or (
         "tool:" in low and "action:" in low and "not action" in low
     ):
-        return 'use tool:"metrics" (or safety/dex/wallets), not action for tools.'
+        return 'use tool:"metrics" (or safety/dex/wallets/website/ai), not action for tools.'
     if "unknown tool" in low:
-        return "tool must be one of: metrics, safety, dex, wallets, website."
+        return "tool must be one of: " + ", ".join(CALLABLE_TOOLS) + "."
+    if "ai needs a question" in low:
+        return 'for tool:"ai", set question to one short question about the coin\'s topic.'
+    if "ai urls" in low:
+        return (
+            "for ai, urls are optional. if you set them, use website/site lines "
+            "from the coin card (up to 3)."
+        )
     if (
         "url must match" in low
         or "several websites" in low
@@ -333,7 +362,7 @@ def coach_text(raw: str) -> str:
             "when more than one is listed."
         )
     if "urls is only for" in low or "url is only for" in low:
-        return 'urls is only used with tool:"website".'
+        return 'urls is only used with tool:"website" or tool:"ai".'
     if "set action, tool" in low or "action, tool, or both" in low:
         return "set action, tool, or both. reasoning is required."
     if "profit" in low or "loss" in low:

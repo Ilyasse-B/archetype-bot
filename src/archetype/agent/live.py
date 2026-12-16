@@ -108,13 +108,17 @@ def print_agent_event(console: Console, ev: dict[str, Any]) -> None:
         if text:
             console.print(f"         {text}")
         return
-    if kind in ("metrics", "safety", "dex", "wallets", "vamp"):
+    if kind in ("metrics", "safety", "dex", "wallets", "vamp", "ai"):
         reason = str(ev.get("reasoning") or ev.get("why") or "").strip()
         colour = "yellow" if kind == "vamp" else "cyan"
         console.print(
             f"{head} [{colour}]{kind}[/{colour}] {label}"
             + (f" — {reason}" if reason else "")
         )
+        # ai also shows what it was asked
+        asked = str(ev.get("question") or "").strip()
+        if kind == "ai" and asked:
+            console.print(f"         asked: {asked}")
         text = str(ev.get("text") or "").strip()
         for line in text.splitlines():
             console.print(f"         {line}")

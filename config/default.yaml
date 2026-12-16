@@ -15,6 +15,11 @@ ollama_timeout_sec: 150
 # 0 = use every logical cpu except one. llama.cpp on its own only used the 2 performance cores.
 ollama_num_thread: 0
 
+# ai question tool — groq web lookup. key lives in .env (ARCHETYPE_GROQ_API_KEY).
+# 120b is only used when 20b hits a usage limit.
+ai_model: "openai/gpt-oss-20b"
+ai_model_fallback: "openai/gpt-oss-120b"
+
 # lock-loop task inside the daemon. leave false while you use --trade yourself.
 # start ollama first, then POST /agent/loop/start (or set this true and restart).
 agent_loop_enabled: false
