@@ -98,6 +98,6 @@ uv run archetype demo          # http://127.0.0.1:8787/
 | wallets | Tracked KOL holders + avg rating | complete |
 | vamp | Copycat alert vs focus (interrupt; not callable) | complete |
 | website | Domain age / URLScans / Firecrawl summary | complete |
-| X | Linked account / crowd / X metrics | not yet complete |
+| X | Linked tweet / reply-quote chain / account on the coin card (FxTwitter, fed) | complete |
 | AI (`ai`) | Ask-anything narrative / news lookup (Groq web) | complete |
 
