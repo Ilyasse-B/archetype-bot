@@ -89,6 +89,11 @@ def coin_info_from_event(event: MigrationEvent) -> dict[str, Any]:
             else str(event.received_at)
         ),
         "market_cap_usd": metrics.get("market_cap_usd"),
+        # migration price / mcap in sol, measured the same way as the live price.
+        # the buy floor, size steps and handoff drop are ratios of these.
+        "migration_price_sol": metrics.get("migration_price_sol"),
+        "migration_mcap_sol": metrics.get("migration_mcap_sol"),
+        "migration_mcap_usd": metrics.get("migration_mcap_usd"),
         "estimated_global_fees_sol": metrics.get("estimated_global_fees_sol"),
         # true when birdeye fees cleared 2 but still under the soft warn bar
         "fees_check_needed": bool(metrics.get("fees_check_needed")),

@@ -259,6 +259,34 @@ class FocusMemory:
             return None
         return {key: row[key] for key in row.keys()}
 
+    def save_round_rating(
+        self, round_id: int, history: list[dict[str, Any]]
+    ) -> None:
+        """
+        put the agent's ratings on the round: first, last, and every revision as json.
+
+        history is oldest first, each entry has step / rating / reasoning / action / tool.
+        no history (it never rated this coin) leaves the columns null.
+        """
+        rated = [h for h in history if h.get("rating") is not None]
+        if not rated:
+            return
+        from archetype.execution.ledger import ensure_trade_ledger
+
+        ensure_trade_ledger(self.ledger_path)
+        with sqlite3.connect(self.ledger_path) as conn:
+            conn.execute(
+                "UPDATE trade_rounds SET rating_initial = ?, rating_final = ?, "
+                "rating_history = ? WHERE id = ?",
+                (
+                    float(rated[0]["rating"]),
+                    float(rated[-1]["rating"]),
+                    json.dumps(rated),
+                    int(round_id),
+                ),
+            )
+            conn.commit()
+
     def write_thesis(self, round_id: int, thesis: str) -> RoundThesis:
         """
         store the final thesis on a closed trade_rounds row.

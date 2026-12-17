@@ -14,9 +14,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from archetype.execution.excursion import start_tracking
 from archetype.execution.fills import sell
 from archetype.execution.ledger import get_round_tpsl, set_round_tpsl
-from archetype.execution.track import round_mark
+from archetype.execution.track import round_mark, trigger_pct
 from archetype.execution.wallet import get_position
 from archetype.filters.helius import HeliusRpc
 from archetype.price.live import LivePrices
@@ -272,6 +273,15 @@ class TpslEngine:
             hook = self._make_hook(mint)
             self._live_hooks[mint] = hook
         pos = await asyncio.to_thread(get_position, self.ledger_path, mint)
+        if pos is not None and pos.round_id is not None:
+            # resumed after a restart — pick peak / drawdown back up
+            await asyncio.to_thread(
+                start_tracking,
+                self.ledger_path,
+                mint,
+                int(pos.round_id),
+                pos.spot_entry,
+            )
         await self.live.acquire(
             mint,
             pool=pos.pool if pos else None,
@@ -359,11 +369,13 @@ class TpslEngine:
         if pos is None:
             return True
 
-        _value, pnl_sol, pnl_pct = round_mark(pos, tick.price_sol)
+        # triggers read the spot move vs entry spot. the fill then pays the exit impact.
+        _value, pnl_sol, pnl_pct = round_mark(pos, tick.price_sol, tick)
+        move_pct = trigger_pct(pos, tick)
         reason: str | None = None
-        if levels.profit_pct is not None and pnl_pct >= levels.profit_pct:
+        if levels.profit_pct is not None and move_pct >= levels.profit_pct:
             reason = "tp"
-        elif levels.loss_pct is not None and pnl_pct <= -levels.loss_pct:
+        elif levels.loss_pct is not None and move_pct <= -levels.loss_pct:
             reason = "sl"
         if reason is None:
             return False

@@ -28,14 +28,23 @@ agent_loop_enabled: false
 ingest_launchlab: true
 ingest_meteora_dbc: true
 
-# buy size is fixed from the migration mcap. prompt and the buy path both read these.
-buy_mcap_small_usd: 50000
-buy_mcap_mid_usd: 125000
+# thresholds are ratios of each coin's own migration market cap (M). live price / migration price.
+# under filter_floor_ratio * M when the coin is popped, it is dropped before the agent sees it.
+filter_floor_ratio: 0.50
+# under this the agent can still watch and wait, but a buy is refused.
+buy_floor_ratio: 0.75
+# buy size steps up at these ratios. 3 / 5 / 10 sol for every quote token.
+buy_mid_ratio: 1.20
+buy_large_ratio: 1.75
 buy_sol_small: 3
 buy_sol_mid: 5
 buy_sol_large: 10
-# a buy under this market cap is refused. the agent can wait or reject.
-min_buy_mcap_usd: 20000
+
+# paper fills run against the live pool reserves, so size moves the fill price (price impact).
+# no network fee. pool fees are not built yet, this flag only logs a warning for now.
+paper_pool_fee_enabled: false
+# warn in the log when one fill moves the pool more than this percent. the fill still happens.
+paper_impact_warn_pct: 10
 
 # sqlite files land under data/ by default
 # data_dir: ./data

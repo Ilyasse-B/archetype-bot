@@ -1,10 +1,14 @@
 """
 live price stream — helius accountSubscribe on pool vaults.
 emits a tick only when vault reserves change (trade-driven).
+
+pumpswap pools also get their pool account subscribed, because the amm prices on
+vault + virtual quote and the virtual quote lives on that account.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import time
@@ -17,7 +21,13 @@ import websockets
 from archetype.filters.helius import HeliusRpc
 from archetype.filters.sol_price import get_sol_usd
 from archetype.filters.thresholds import WSOL_MINT
-from archetype.price.convert import quote_meta, quote_ui_to_sol
+from archetype.filters.decode import parse_pump_virtual_quote
+from archetype.price.convert import (
+    quote_meta,
+    quote_ui_to_sol,
+    signed_quote_ui_to_sol,
+    virtual_quote_ui,
+)
 from archetype.price.models import PriceTick, build_tick
 from archetype.price.resolve import ResolvedPool, resolve_pool
 from archetype.price.snapshot import fetch_price_tick
@@ -88,6 +98,9 @@ async def aiter_price_ticks_ws(
     )
     base_ui = tick0.pool_base_ui
     quote_ui = float(tick0.pool_quote_ui or 0.0)
+    # pumpswap virtual quote (quote-token ui). stays 0 for cpmm / damm.
+    vq_ui = float(tick0.virtual_quote_ui or 0.0)
+    quote_dec = int(tick0.quote_decimals)
     quote_sol = tick0.pool_sol
     quote_symbol = tick0.quote_symbol or quote_symbol
     # keep labels even if resolve/cache was blank
@@ -115,7 +128,10 @@ async def aiter_price_ticks_ws(
         return req_id
 
     async with websockets.connect(ws_url, ping_interval=20, ping_timeout=20) as ws:
-        for kind, ata in (("base", base_ata), ("quote", quote_ata)):
+        subs = [("base", base_ata, "jsonParsed"), ("quote", quote_ata, "jsonParsed")]
+        if pool.is_pump_amm:
+            subs.append(("pool", pool.address, "base64"))
+        for kind, ata, enc in subs:
             mid = _next_id()
             await ws.send(
                 json.dumps(
@@ -125,7 +141,7 @@ async def aiter_price_ticks_ws(
                         "method": "accountSubscribe",
                         "params": [
                             ata,
-                            {"encoding": "jsonParsed", "commitment": "confirmed"},
+                            {"encoding": enc, "commitment": "confirmed"},
                         ],
                     }
                 )
@@ -158,6 +174,12 @@ async def aiter_price_ticks_ws(
             result = params.get("result") or {}
             slot = (result.get("context") or {}).get("slot")
             value = result.get("value") or {}
+            if kind == "pool":
+                # just refresh the virtual quote, a swap still shows up as vault moves
+                raw_vq = _parse_pool_virtual_quote(value)
+                if raw_vq is not None:
+                    vq_ui = virtual_quote_ui(raw_vq, {"decimals": quote_dec})
+                continue
             amount_ui, amount_raw, decimals = _parse_token_notification(value)
             if kind == "base" and amount_ui is not None:
                 base_ui = float(amount_ui)
@@ -187,6 +209,7 @@ async def aiter_price_ticks_ws(
 
             try:
                 quote_sol = quote_ui_to_sol(rpc, quote_mint, quote_ui)
+                vq_sol = signed_quote_ui_to_sol(rpc, quote_mint, vq_ui) if vq_ui else 0.0
                 yield build_tick(
                     mint=mint,
                     pool=pool.address,
@@ -202,9 +225,23 @@ async def aiter_price_ticks_ws(
                     quote_mint=quote_mint,
                     quote_symbol=quote_symbol,
                     pool_quote_ui=quote_ui,
+                    virtual_quote_ui=vq_ui,
+                    virtual_quote_sol=vq_sol,
+                    quote_decimals=quote_dec,
                 )
             except Exception as exc:  # noqa: BLE001
                 log.warning("ws tick failed: %s", exc)
+
+
+def _parse_pool_virtual_quote(value: dict[str, Any]) -> int | None:
+    """raw virtual quote out of a base64 pool account notification, None if it isnt readable."""
+    data = value.get("data")
+    if not isinstance(data, list) or not data or not isinstance(data[0], str):
+        return None
+    try:
+        return parse_pump_virtual_quote(base64.b64decode(data[0]))
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _parse_token_notification(

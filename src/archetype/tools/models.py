@@ -27,6 +27,9 @@ class PeekResult(BaseModel):
     value_sol: float | None = None
     pnl_sol: float | None = None
     pnl_pct: float | None = None
+    # pool spot vs our entry spot. take-profit and stop-loss trigger on this.
+    # value_sol / pnl_* above are what a sell would return now (price impact in).
+    price_move_pct: float | None = None
     # seconds since the open fill. only set while we hold the coin.
     held_sec: int | None = None
     profit_pct: float | None = None

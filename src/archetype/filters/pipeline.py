@@ -48,7 +48,14 @@ from archetype.filters.thresholds import (
 )
 from archetype.ingest.models import MigrationEvent
 from archetype.ingest.platform import amm_for_venue, launchpad_for_event
-from archetype.price.convert import quote_meta, quote_ui_to_sol, quote_ui_to_usd, vault_quote_ui
+from archetype.price.convert import (
+    quote_meta,
+    quote_ui_to_sol,
+    quote_ui_to_usd,
+    signed_quote_ui_to_sol,
+    vault_quote_ui,
+    virtual_quote_ui,
+)
 
 log = logging.getLogger("archetype.filters")
 
@@ -174,6 +181,9 @@ def run_onchain_filters(
     quote_sol = 0.0
     base_ui = 0.0
     migrate_ok = False
+    # pumpswap virtual quote (raw) once we have read the pool account, None until then
+    vq_raw: int | None = None
+    quote_bal_seen: dict[str, Any] | None = None
 
     if event.signature:
         tx = rpc.get_transaction(event.signature)
@@ -293,6 +303,8 @@ def run_onchain_filters(
         result.metrics["coin_creator"] = pool.coin_creator
         result.metrics["lp_mint"] = pool.lp_mint
         result.metrics["lp_supply"] = pool.lp_supply
+        if pool.is_pump_amm:
+            vq_raw = pool.virtual_quote_raw
 
         if pool.base_mint != mint:
             result.fail("pool base_mint mismatch")
@@ -351,6 +363,7 @@ def run_onchain_filters(
                 "skipped (vault accounts not visible after poll)"
             )
         else:
+            quote_bal_seen = quote_bal
             live_base = float((base_bal or {}).get("uiAmount") or 0)
             live_quote_ui = vault_quote_ui(quote_bal)
             result.metrics["live_pool_base_ui"] = live_base
@@ -404,19 +417,45 @@ def run_onchain_filters(
         return _done(result, ledger_path, finalize=finalize)
 
     # --- market cap ---
+    # pumpswap prices on vault + virtual quote, so the migration price has to include it.
+    # (reading the vault alone put fresh migrations about 20% low.)
+    if venue == "pump" and vq_raw is None:
+        late = _wait_account(rpc, pool_addr, encoding="base64", attempts=3, delay=0.6)
+        if late and (late.get("owner") or "") == PUMP_AMM_PROGRAM:
+            try:
+                vq_raw = parse_pool_by_owner(
+                    pool_addr, PUMP_AMM_PROGRAM, late["data"][0], coin_mint=mint
+                ).virtual_quote_raw
+            except Exception as exc:  # noqa: BLE001
+                log.debug("late pool parse failed: %s", exc)
+        if vq_raw is None:
+            result.fail("no migration mcap: pumpswap pool account not readable")
+            return _done(result, ledger_path, finalize=finalize)
     try:
         sol_usd = get_sol_usd(rpc)
         result.metrics["sol_usd"] = sol_usd
+        vq_ui = 0.0
+        vq_sol = 0.0
+        if vq_raw:
+            vq_ui = virtual_quote_ui(vq_raw, quote_bal_seen or {"decimals": _quote_decimals(rpc, quote_mint)})
+            vq_sol = signed_quote_ui_to_sol(rpc, quote_mint, vq_ui)
+        result.metrics["virtual_quote_ui_at_migrate"] = vq_ui
         if base_ui > 0 and quote_sol > 0 and mint_info.supply_ui > 0:
-            price_sol = quote_sol / base_ui
+            price_sol = (quote_sol + vq_sol) / base_ui
             mcap_sol = price_sol * mint_info.supply_ui
             mcap_usd = mcap_sol * sol_usd
         else:
+            price_sol = 0.0
             mcap_usd = 0.0
             mcap_sol = 0.0
         result.metrics["market_cap_sol"] = mcap_sol
         result.metrics["market_cap_usd"] = mcap_usd
-        if mcap_usd < thresholds.min_market_cap_usd:
+        result.metrics["migration_price_sol"] = price_sol
+        result.metrics["migration_mcap_sol"] = mcap_sol
+        result.metrics["migration_mcap_usd"] = mcap_usd
+        if price_sol <= 0:
+            result.fail("no migration mcap: could not price the pool at migration")
+        elif mcap_usd < thresholds.min_market_cap_usd:
             result.fail(
                 f"market cap too low: ${mcap_usd:,.2f} (min ${thresholds.min_market_cap_usd:,.0f})"
             )
@@ -424,6 +463,17 @@ def run_onchain_filters(
         result.fail(f"market cap calc failed: {exc}")
 
     return _done(result, ledger_path, finalize=finalize)
+
+
+def _quote_decimals(rpc: HeliusRpc, quote_mint: str) -> int:
+    """decimals for a quote mint when we dont have a vault balance dict. wsol is 9."""
+    if quote_mint == WSOL_MINT:
+        return 9
+    try:
+        acct = rpc.get_account_json_parsed(quote_mint)
+        return int(parse_mint_json_parsed(quote_mint, acct or {}).decimals)
+    except Exception:  # noqa: BLE001
+        return 9
 
 
 def _pump_curve_deployer(

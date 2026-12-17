@@ -66,6 +66,28 @@ def quote_ui_to_sol(rpc: HeliusRpc, quote_mint: str, quote_ui: float) -> float:
     return (float(quote_ui) * q.usd) / sol_usd
 
 
+def signed_quote_ui_to_sol(rpc: HeliusRpc, quote_mint: str, quote_ui: float) -> float:
+    """same as quote_ui_to_sol but keeps the sign (pumpswap virtual quote is an i128)."""
+    if quote_ui < 0:
+        return -quote_ui_to_sol(rpc, quote_mint, -quote_ui)
+    return quote_ui_to_sol(rpc, quote_mint, quote_ui)
+
+
+def virtual_quote_ui(virtual_quote_raw: int, quote_bal: dict[str, Any] | None) -> float:
+    """
+    raw pumpswap virtual quote -> quote-token ui amount.
+
+    decimals come from the quote vault balance dict (wsol is 9 if we dont have one).
+    """
+    if not virtual_quote_raw:
+        return 0.0
+    try:
+        dec = int((quote_bal or {}).get("decimals"))
+    except (TypeError, ValueError):
+        dec = 9
+    return int(virtual_quote_raw) / (10**dec)
+
+
 def quote_ui_to_usd(rpc: HeliusRpc, quote_mint: str, quote_ui: float) -> float:
     """quote vault ui amount → USD."""
     if quote_ui <= 0:

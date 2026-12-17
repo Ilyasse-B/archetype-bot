@@ -1,12 +1,19 @@
 """
-paper buy/sell fills at the current PumpSwap spot (no fees yet).
+paper buy/sell fills against the live pool reserves (price impact, no fees yet).
+
+a buy of size X gets the tokens a constant-product swap would give, a sell gets what the
+whole sell would return, so size moves the fill price. take-profit / stop-loss still
+trigger on the spot move (see track.trigger_pct), the fill just pays the exit impact.
 """
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 
+from archetype.execution.excursion import settle as settle_excursion
+from archetype.execution.excursion import start_tracking
 from archetype.execution.ledger import finalize_round, open_round, record_fill
 from archetype.execution.wallet import (
     Position,
@@ -17,6 +24,13 @@ from archetype.execution.wallet import (
     set_balance,
     upsert_position,
 )
+from archetype.execution.swapsim import (
+    base_for_quote_out,
+    pool_fee_bps,
+    quote_buy,
+    quote_sell,
+    reserves_of,
+)
 from archetype.execution.track import round_mark
 from archetype.filters.helius import HeliusRpc
 from archetype.filters.sol_price import get_sol_usd
@@ -24,8 +38,28 @@ from archetype.price.models import PriceTick
 from archetype.price.resolve import ResolvedPool, resolve_pool
 from archetype.price.snapshot import fetch_price_tick, fetch_price_tick_resolved
 
+log = logging.getLogger("archetype.fills")
+
 # dust leftover → treat as full close
 _DUST_TOKENS = 1e-9
+
+
+def _fee_bps(tick: PriceTick) -> int:
+    """pool fee for the sim. 0 until the fee tiers are built."""
+    from archetype.config import get_settings
+
+    return pool_fee_bps(tick, enabled=bool(get_settings().paper_pool_fee_enabled))
+
+
+def _warn_impact(side: str, mint: str, impact_pct: float | None) -> None:
+    """just a log line when one fill moves the pool a lot. never blocks the fill."""
+    from archetype.config import get_settings
+
+    limit = float(get_settings().paper_impact_warn_pct)
+    if impact_pct is not None and impact_pct > limit:
+        log.warning(
+            "BIG IMPACT %s %s: %.1f%% (warn above %.1f%%)", side, mint, impact_pct, limit
+        )
 
 
 @dataclass
@@ -48,6 +82,10 @@ class FillResult:
     resolved: ResolvedPool | None = None
     round_id: int | None = None
     fill_id: int | None = None
+    # price_sol above is what we paid / got per token. this is the pool spot at the fill
+    # and how much worse the fill was than it (None = no reserves, filled at spot).
+    spot_price_sol: float | None = None
+    impact_pct: float | None = None
 
 
 @dataclass
@@ -87,9 +125,10 @@ def buy(
     known_pool: str | None = None,
 ) -> FillResult:
     """
-    spend size_sol of mock cash at current price.
+    spend size_sol of mock cash against the pool's live reserves.
 
-    tokens = size_sol / price_sol (simple, no slippage).
+    tokens come from a constant-product swap of size_sol (price impact, no fees). a tick
+    without real reserves (cli hint) fills at spot like before.
     rebuy on same mint averages cost basis; initial_cost_sol stays.
 
     pass tick (e.g. last CLI watch price) to fill at what the user saw.
@@ -150,12 +189,25 @@ def buy(
     if tick.price_sol <= 0:
         raise ValueError("invalid price")
 
-    tokens_bought = size_sol / tick.price_sol
+    spot = float(tick.price_sol)
+    quote = quote_buy(tick, size_sol, fee_bps=_fee_bps(tick))
+    if quote is None:
+        tokens_bought = size_sol / spot
+        fill_price = spot
+        impact_pct = None
+    else:
+        tokens_bought = quote.amount_out
+        fill_price = quote.effective_price
+        impact_pct = quote.impact_pct
+        _warn_impact("buy", mint, impact_pct)
 
     if existing:
         new_tokens = existing.tokens + tokens_bought
         new_cost = existing.cost_sol + size_sol
-        entry_price = new_cost / new_tokens if new_tokens > 0 else tick.price_sol
+        entry_price = new_cost / new_tokens if new_tokens > 0 else fill_price
+        # spot-equivalent tokens, so the average entry spot stays a cost-weighted one
+        spot_tokens = existing.cost_sol / existing.spot_entry + size_sol / spot
+        entry_spot = new_cost / spot_tokens
         name = tick.name or existing.name or hint_name
         symbol = tick.symbol or existing.symbol or hint_symbol
         if existing.entry_fdv_usd is not None and existing.cost_sol > 0:
@@ -182,7 +234,8 @@ def buy(
     else:
         new_tokens = tokens_bought
         new_cost = size_sol
-        entry_price = tick.price_sol
+        entry_price = fill_price
+        entry_spot = spot
         name = tick.name or hint_name
         symbol = tick.symbol or hint_symbol
         entry_fdv = tick.fdv_usd
@@ -212,6 +265,7 @@ def buy(
         or (existing.pool if existing else None)
     )
 
+    entry_impact = (entry_price / entry_spot - 1.0) * 100.0 if quote is not None else None
     new_bal = set_balance(ledger_path, bal - size_sol)
     pos = upsert_position(
         ledger_path,
@@ -227,7 +281,10 @@ def buy(
         bought_sol=bought_sol,
         sold_sol=sold_sol,
         round_id=round_id,
+        entry_spot_price_sol=entry_spot,
+        entry_impact_pct=entry_impact,
     )
+    start_tracking(ledger_path, mint, int(round_id), pos.spot_entry)
     fill_id = record_fill(
         ledger_path,
         round_id=int(round_id),
@@ -235,18 +292,20 @@ def buy(
         side="buy",
         sol=size_sol,
         tokens=tokens_bought,
-        price_sol=tick.price_sol,
+        price_sol=fill_price,
         fdv_usd=tick.fdv_usd,
         mode="buy",
         name=name,
         symbol=symbol,
+        spot_price_sol=spot,
+        impact_pct=impact_pct,
     )
     return FillResult(
         side="buy",
         mint=mint,
         sol=size_sol,
         tokens=tokens_bought,
-        price_sol=tick.price_sol,
+        price_sol=fill_price,
         fdv_usd=tick.fdv_usd,
         position=pos,
         wallet_sol=new_bal,
@@ -255,6 +314,8 @@ def buy(
         resolved=resolved,
         round_id=round_id,
         fill_id=fill_id,
+        spot_price_sol=spot,
+        impact_pct=impact_pct,
     )
 
 
@@ -282,6 +343,8 @@ def sell(
     - initials=True → sell enough to recover first-buy SOL; fails if underwater
     - exit_reason='tp'|'sl' → labels the fill when auto-exiting
 
+    proceeds come from selling those tokens into the live reserves (price impact, no fees).
+    a tick without real reserves fills at spot like before.
     pass tick to fill at the live watch price the user saw.
     """
     modes = sum(
@@ -323,8 +386,21 @@ def sell(
     if tick.price_sol <= 0:
         raise ValueError("invalid price")
 
-    value_sol = pos.tokens * tick.price_sol
+    spot = float(tick.price_sol)
+    fee = _fee_bps(tick)
+    res = reserves_of(tick)
+    # what the whole bag would return right now (impact in), spot value if no reserves
+    whole = quote_sell(tick, pos.tokens, fee_bps=fee)
+    value_sol = whole.amount_out if whole is not None else pos.tokens * spot
     mode = "full"
+
+    def _tokens_for(sol_out: float) -> float:
+        """tokens to sell to get sol_out back, capped at the bag."""
+        if res is None:
+            need = sol_out / spot
+        else:
+            need = base_for_quote_out(sol_out, res[0], res[1], fee_bps=fee)
+        return min(need, pos.tokens)
 
     if initials:
         mode = "init"
@@ -340,11 +416,7 @@ def sell(
                 f"position value={value_sol:.4f} SOL < "
                 f"initials={init:.4f} SOL"
             )
-        target_sol = init
-        tokens_sold = target_sol / tick.price_sol
-        if tokens_sold > pos.tokens:
-            tokens_sold = pos.tokens
-        proceeds = tokens_sold * tick.price_sol
+        tokens_sold = _tokens_for(init)
         cost_sold = min(init, pos.cost_sol)
         new_initial = 0.0
     elif sol_amount is not None:
@@ -356,10 +428,7 @@ def sell(
                 f"not enough position value: want {sol_amount:.4f} SOL, "
                 f"have {value_sol:.4f} SOL"
             )
-        tokens_sold = sol_amount / tick.price_sol
-        if tokens_sold > pos.tokens:
-            tokens_sold = pos.tokens
-        proceeds = tokens_sold * tick.price_sol
+        tokens_sold = _tokens_for(sol_amount)
         frac = tokens_sold / pos.tokens if pos.tokens > 0 else 1.0
         cost_sold = pos.cost_sol * frac
         new_initial = pos.initial_cost_sol * (1.0 - frac)
@@ -369,15 +438,24 @@ def sell(
             raise ValueError("percent must be in (0, 100]")
         frac = percent / 100.0
         tokens_sold = pos.tokens * frac
-        proceeds = tokens_sold * tick.price_sol
         cost_sold = pos.cost_sol * frac
         new_initial = pos.initial_cost_sol * (1.0 - frac)
     else:
         mode = "full"
         tokens_sold = pos.tokens
-        proceeds = value_sol
         cost_sold = pos.cost_sol
         new_initial = 0.0
+
+    sold_quote = quote_sell(tick, tokens_sold, fee_bps=fee)
+    if sold_quote is None:
+        proceeds = tokens_sold * spot
+        fill_price = spot
+        impact_pct = None
+    else:
+        proceeds = sold_quote.amount_out
+        fill_price = sold_quote.effective_price
+        impact_pct = sold_quote.impact_pct
+        _warn_impact("sell", mint, impact_pct)
 
     # auto-exit label overrides mode for the fill row
     if exit_reason in ("tp", "sl") and mode == "full":
@@ -415,20 +493,24 @@ def sell(
         side="sell",
         sol=proceeds,
         tokens=tokens_sold,
-        price_sol=tick.price_sol,
+        price_sol=fill_price,
         fdv_usd=tick.fdv_usd,
         mode=mode,
         cost_basis_sol=cost_sold,
         pnl_sol=pnl_sol,
         name=label_name,
         symbol=label_symbol,
+        spot_price_sol=spot,
+        impact_pct=impact_pct,
     )
 
     if remaining_tokens <= _DUST_TOKENS or mode in ("full", "tp", "sl"):
+        # last tick counts for peak / drawdown, then they go on the round row
+        settle_excursion(ledger_path, mint, int(round_id), pos.spot_entry, spot)
         finalize_round(
             ledger_path,
             int(round_id),
-            exit_price_sol=tick.price_sol,
+            exit_price_sol=fill_price,
             exit_fdv_usd=tick.fdv_usd,
             name=label_name,
             symbol=label_symbol,
@@ -462,7 +544,7 @@ def sell(
         mint=mint,
         sol=proceeds,
         tokens=tokens_sold,
-        price_sol=tick.price_sol,
+        price_sol=fill_price,
         fdv_usd=tick.fdv_usd,
         position=remaining_pos,
         wallet_sol=new_bal,
@@ -474,6 +556,8 @@ def sell(
         resolved=resolved,
         round_id=round_id,
         fill_id=fill_id,
+        spot_price_sol=spot,
+        impact_pct=impact_pct,
     )
 
 
@@ -494,8 +578,7 @@ def mark_position(
             symbol=pos.symbol,
             ledger_path=ledger_path,
         )
-    value_sol = pos.tokens * tick.price_sol
-    _, pnl_sol, pnl_pct = round_mark(pos, tick.price_sol)
+    value_sol, pnl_sol, pnl_pct = round_mark(pos, tick.price_sol, tick)
     return MarkedPosition(
         position=pos,
         price_sol=tick.price_sol,

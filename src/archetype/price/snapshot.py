@@ -10,7 +10,14 @@ from pathlib import Path
 from archetype.filters.helius import HeliusRpc
 from archetype.filters.sol_price import get_sol_usd
 from archetype.filters.thresholds import WSOL_MINT
-from archetype.price.convert import quote_meta, quote_ui_to_sol, vault_quote_ui
+from archetype.filters.decode import parse_pump_virtual_quote
+from archetype.price.convert import (
+    quote_meta,
+    quote_ui_to_sol,
+    signed_quote_ui_to_sol,
+    vault_quote_ui,
+    virtual_quote_ui,
+)
 from archetype.price.models import PriceTick, build_tick
 from archetype.price.resolve import ResolvedPool, resolve_pool
 
@@ -33,8 +40,8 @@ def fetch_price_tick(
     """
     one-shot price from current pool vault reserves.
 
-    market_cap_* uses on-chain mint supply.
-    fdv_* uses 1B (axiom-style pump display).
+    market_cap_* and fdv_* both use the on-chain mint supply.
+    price is built from vault + pumpswap virtual quote (what the amm really prices on).
 
     for non-WSOL quotes, quote vault is converted to SOL-equivalent so
     price_sol / wallet math stay SOL-denominated.
@@ -51,10 +58,19 @@ def fetch_price_tick(
     )
     pool = pool_res.pool
 
-    base_bal, quote_bal = rpc.get_token_balances_pair(
-        pool.pool_base_token_account,
-        pool.pool_quote_token_account,
-    )
+    pool_bytes: bytes | None = None
+    if pool.is_pump_amm:
+        # pumpswap prices on vault + virtual quote, so the pool account comes along
+        base_bal, quote_bal, pool_bytes = rpc.get_vaults_and_pool(
+            pool.pool_base_token_account,
+            pool.pool_quote_token_account,
+            pool.address,
+        )
+    else:
+        base_bal, quote_bal = rpc.get_token_balances_pair(
+            pool.pool_base_token_account,
+            pool.pool_quote_token_account,
+        )
     if not base_bal or not quote_bal:
         raise RuntimeError("pool vault balances not available yet")
 
@@ -62,6 +78,16 @@ def fetch_price_tick(
     quote_ui = vault_quote_ui(quote_bal)
     quote_mint = pool.quote_mint or WSOL_MINT
     quote_sol = quote_ui_to_sol(rpc, quote_mint, quote_ui)
+    vq_ui = 0.0
+    vq_sol = 0.0
+    if pool.is_pump_amm:
+        raw_vq = (
+            parse_pump_virtual_quote(pool_bytes)
+            if pool_bytes is not None
+            else pool.virtual_quote_raw
+        )
+        vq_ui = virtual_quote_ui(raw_vq, quote_bal)
+        vq_sol = signed_quote_ui_to_sol(rpc, quote_mint, vq_ui)
     usd = float(sol_usd) if sol_usd is not None else float(get_sol_usd(rpc))
 
     quote_symbol: str | None = None
@@ -85,6 +111,9 @@ def fetch_price_tick(
         quote_mint=quote_mint,
         quote_symbol=quote_symbol,
         pool_quote_ui=quote_ui,
+        virtual_quote_ui=vq_ui,
+        virtual_quote_sol=vq_sol,
+        quote_decimals=_decimals_of(quote_bal),
     )
 
 
@@ -112,3 +141,11 @@ def fetch_price_tick_resolved(
         )
     tick = fetch_price_tick(rpc, mint, resolved=resolved, **kwargs)
     return tick, resolved
+
+
+def _decimals_of(bal: dict | None) -> int:
+    """decimals off a vault balance dict, 9 (wsol) if it isnt there."""
+    try:
+        return int((bal or {}).get("decimals"))
+    except (TypeError, ValueError):
+        return 9

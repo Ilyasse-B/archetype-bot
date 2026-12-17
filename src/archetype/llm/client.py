@@ -16,7 +16,9 @@ from langchain_ollama import ChatOllama
 from archetype.config import Settings
 
 # same window for warmup and a real think. a smaller warmup made ollama reload.
-OLLAMA_NUM_CTX = 2048
+# was 2048 but a first think was ~1.9k tokens once the rating text went in, and ollama
+# quietly cuts the start of the prompt when it overflows. 4096 was no slower for me.
+OLLAMA_NUM_CTX = 4096
 
 # shared bucket so two think steps can't hit ollama together
 _limiter = InMemoryRateLimiter(

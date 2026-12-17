@@ -85,12 +85,22 @@ def agent_reject(
     mint: str,
     *,
     reasoning: str = "agent reject",
+    rating: float | None = None,
+    rating_reasoning: str | None = None,
 ) -> dict[str, Any]:
-    """log reject for training / never-revisit policy."""
+    """log reject for training / never-revisit policy. rating is the agent's latest, if any."""
     rid = record_reject(
         ledger_path,
         mint.strip(),
         reasoning=reasoning,
         decision="reject",
+        rating=rating,
+        rating_reasoning=rating_reasoning,
     )
-    return {"ok": True, "id": rid, "mint": mint.strip(), "reasoning": reasoning}
+    return {
+        "ok": True,
+        "id": rid,
+        "mint": mint.strip(),
+        "reasoning": reasoning,
+        "rating": rating,
+    }

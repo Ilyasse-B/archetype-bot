@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 
-from archetype.execution.track import round_mark
+from archetype.execution.track import round_mark, spot_move_pct
 from archetype.execution.wallet import get_position
 from archetype.filters.helius import HeliusRpc
 from archetype.price.models import PriceTick
@@ -73,10 +73,11 @@ def _from_tick(
 
         profit_pct, loss_pct = get_round_tpsl(ledger_path, int(pos.round_id))
 
-    value_sol = pnl_sol = pnl_pct = held_sec = None
+    value_sol = pnl_sol = pnl_pct = held_sec = move_pct = None
     holding = pos is not None and pos.tokens > 0
     if holding and pos is not None:
-        value_sol, pnl_sol, pnl_pct = round_mark(pos, tick.price_sol)
+        value_sol, pnl_sol, pnl_pct = round_mark(pos, tick.price_sol, tick)
+        move_pct = spot_move_pct(pos, tick.price_sol)
         held_sec = _held_sec(pos.opened_at)
 
     return PeekResult(
@@ -93,6 +94,7 @@ def _from_tick(
         value_sol=value_sol,
         pnl_sol=pnl_sol,
         pnl_pct=pnl_pct,
+        price_move_pct=move_pct,
         held_sec=held_sec,
         profit_pct=profit_pct,
         loss_pct=loss_pct,

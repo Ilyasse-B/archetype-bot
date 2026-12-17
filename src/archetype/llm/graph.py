@@ -29,6 +29,7 @@ from archetype.llm.decision import (
     DecisionInvalid,
     ThinkDecision,
     coach_text,
+    require_first_rating,
     require_post_vamp_reasoning,
 )
 from archetype.llm.memory import FocusMemory
@@ -55,6 +56,13 @@ from archetype.tools.x_context import (
     x_urls_changed,
 )
 from archetype.tools.price_change import since_last_line, since_last_peek
+from archetype.sizing import (
+    buy_block,
+    handoff_block,
+    levels_line,
+    live_ratio,
+    size_line,
+)
 from archetype.llm.tools_catalog import CALLABLE_TOOLS
 
 log = logging.getLogger("archetype.graph")
@@ -72,6 +80,9 @@ _MAX_SEARCH_LOOKS = 3
 _PURE_WAIT_SEC = 10.0
 # actions that end the focus — tool would have no next think
 _TERMINAL_ACTIONS = frozenset({"reject", "sell"})
+
+# state keys wiped whenever focus changes, so a new coin starts unrated
+_RATING_RESET: dict[str, Any] = {"rating": None, "rating_history": []}
 
 
 class LoopState(TypedDict, total=False):
@@ -91,6 +102,13 @@ class LoopState(TypedDict, total=False):
     # previous think's market cap, so the next packet can say how it moved
     last_peek_mcap: float | None
     last_peek_at: float | None
+    # live sol price from the last peek, for the buy size ratio
+    last_peek_price_sol: float | None
+    last_peek_sol_usd: float | None
+    # the agent's own 0..1 rating of this coin. none until its first reply lands.
+    rating: float | None
+    # every rating it gave this focus: step / rating / reasoning / action / tool
+    rating_history: list[dict[str, Any]]
     # what the last prompt already told the model, so the next one can skip it
     told_phase: str | None
     told_flat: bool | None
@@ -109,7 +127,7 @@ class LoopDeps:
     position_open: Callable[[str], bool] | None = None
     # live lines for migrations --follow. None in tests.
     emit: Callable[..., None] | None = None
-    # fixed buy size from mcap. None keeps whatever the model sent.
+    # buy size from live price / migration price. None keeps whatever the model sent.
     buy_sol: Callable[[float | None], float] | None = None
     thesis_prompt: str = ""
     # set when take-profit or stop-loss sells the coin mid-think,
@@ -152,8 +170,6 @@ def load_system_prompt(settings: Any | None = None) -> str:
         settings = get_settings()
     # keep legacy placeholders working if someone re-adds buy-size text
     repl = {
-        "{{MCAP_SMALL}}": _fmt_num(settings.buy_mcap_small_usd),
-        "{{MCAP_MID}}": _fmt_num(settings.buy_mcap_mid_usd),
         "{{BUY_SOL_SMALL}}": _fmt_num(settings.buy_sol_small),
         "{{BUY_SOL_MID}}": _fmt_num(settings.buy_sol_mid),
         "{{BUY_SOL_LARGE}}": _fmt_num(settings.buy_sol_large),
@@ -688,21 +704,29 @@ def _flush_transcript(deps: LoopDeps, mint: str, symbol: str, reason: str) -> No
         log.info("transcript not written %s", mint, exc_info=True)
 
 
-def _coin_mcap(state: LoopState) -> float | None:
-    coin = state.get("coin") or {}
-    mcap = coin.get("market_cap_usd")
-    if isinstance(mcap, (int, float)):
-        return float(mcap)
-    return None
-
-
-def _required_sol(deps: LoopDeps, state: LoopState) -> float | None:
+def _required_sol(
+    deps: LoopDeps, state: LoopState, price_sol: float | None = None
+) -> float | None:
+    """sol a buy would be right now. size steps on live price / migration price."""
     if deps.buy_sol is None:
         return None
+    if price_sol is None:
+        price_sol = state.get("last_peek_price_sol")
+    ratio = live_ratio(price_sol, state.get("coin"))
     try:
-        return float(deps.buy_sol(_coin_mcap(state)))
+        return float(deps.buy_sol(ratio))
     except (TypeError, ValueError):
         return None
+
+
+def _settings(deps: LoopDeps | None = None) -> Any:
+    """settings for the floors. tests can hang their own on deps.settings."""
+    custom = getattr(deps, "settings", None) if deps is not None else None
+    if custom is not None:
+        return custom
+    from archetype.config import get_settings
+
+    return get_settings()
 
 
 def fresh_state() -> LoopState:
@@ -796,10 +820,16 @@ async def _pop(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
             "round_id": None,
             "route": "stop",
             "last_action": None,
+            **_RATING_RESET,
         }
     mint = str(item.get("mint") or "").strip()
     if not mint:
-        return {"phase": "idle", "route": "stop", "last_error": "backlog item had no mint"}
+        return {
+            "phase": "idle",
+            "route": "stop",
+            "last_error": "backlog item had no mint",
+            **_RATING_RESET,
+        }
     coin = item.get("coin_info") or {}
     if not isinstance(coin, dict):
         coin = {}
@@ -807,9 +837,19 @@ async def _pop(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
     # one read now, and if it is under the floor the agent never sees it.
     peeked = await deps.tools.call("peek_price", mint=mint)
     live_mcap = None
+    live_price = None
+    live_sol_usd = None
     if isinstance(peeked, dict) and peeked.get("ok"):
         live_mcap = peeked.get("fdv_usd")
-    skip = _handoff_block(live_mcap)
+        live_price = peeked.get("price_sol")
+        live_sol_usd = peeked.get("sol_usd")
+    skip = handoff_block(
+        live_mcap,
+        live_ratio(live_price, coin),
+        coin,
+        _settings(deps),
+        live_sol_usd,
+    )
     if skip:
         log.info("SKIP LOW MCAP %s %s", mint, skip)
         await deps.tools.call("reject", mint=mint, reasoning=skip)
@@ -834,6 +874,7 @@ async def _pop(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
             "route": "stop",
             "last_action": "reject",
             "last_error": skip,
+            **_RATING_RESET,
         }
     # a crashed pass may still have turns. keep them before we wipe the coin.
     _flush_transcript(deps, mint, "", "unfinished")
@@ -861,7 +902,7 @@ async def _pop(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
         ),
         fees_sol=coin.get("estimated_global_fees_sol"),
         fees_check_needed=bool(coin.get("fees_check_needed")),
-        buy_sol=_required_sol(deps, {"coin": coin}),
+        buy_sol=_required_sol(deps, {"coin": coin}, live_price),
     )
     return {
         "phase": "searching",
@@ -873,10 +914,13 @@ async def _pop(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
         "steps": 0,
         "last_peek_mcap": None,
         "last_peek_at": None,
+        "last_peek_price_sol": None,
+        "last_peek_sol_usd": None,
         "told_phase": None,
         "told_flat": None,
         "told_summary_empty": None,
         "route": "think",
+        **_RATING_RESET,
     }
 
 
@@ -903,8 +947,12 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
     window = deps.memory.prompt_window(mint)
     coin = state.get("coin") or {}
     mcap = None
+    price_now = None
+    sol_usd_now = None
     if isinstance(peek, dict) and peek.get("ok"):
         mcap = peek.get("fdv_usd")
+        price_now = peek.get("price_sol")
+        sol_usd_now = peek.get("sol_usd")
     now = time.time()
     since = since_last_peek(
         state.get("last_peek_mcap"),
@@ -915,6 +963,10 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
     peek_state: dict[str, Any] = {}
     if isinstance(mcap, (int, float)):
         peek_state = {"last_peek_mcap": float(mcap), "last_peek_at": now}
+        if isinstance(price_now, (int, float)):
+            peek_state["last_peek_price_sol"] = float(price_now)
+        if isinstance(sol_usd_now, (int, float)):
+            peek_state["last_peek_sol_usd"] = float(sol_usd_now)
     _emit(
         deps,
         "thinking",
@@ -925,7 +977,14 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
         since_last_pct=since.get("since_last_pct"),
         since_last_sec=since.get("since_last_sec"),
     )
-    required = _required_sol(deps, state)
+    required = _required_sol(deps, state, price_now)
+    settings = _settings(deps)
+    # only while still searching. the buy size is no use to a bag we already hold.
+    size_txt = None
+    if phase != "locked":
+        size_txt = size_line(
+            live_ratio(price_now, coin), mcap, coin, settings, sol_usd_now
+        )
     # opening = static coin field block (injected into system prompt). not a user card.
     opening = (getattr(window, "opening", None) or "").strip()
     onchain = ""
@@ -948,7 +1007,7 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
         opening = render_coin_block(
             mint=mint,
             coin=coin if isinstance(coin, dict) else None,
-            buy_sol=required,
+            levels=levels_line(coin, settings, sol_usd_now),
             snapshot=snapshot,
         )
         if mint:
@@ -963,7 +1022,7 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
         state,
         peek,
         window,
-        buy_sol=required,
+        size_txt=size_txt,
         since=since,
         opening=opening,
         onchain=onchain,
@@ -982,12 +1041,17 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
         log.info("FLAT %s — sold while preparing the think, writing thesis", mint)
         return {"route": "close"}
     reply = ""
+    # nothing rated yet this focus → both rating fields are required on this reply
+    first_turn = state.get("rating") is None
     try:
         chat = deps.chat
         if hasattr(chat, "bind"):
             chat = chat.bind(
                 format=decision_format(
-                    phase, after_vamp=after_vamp, allowed_tools=allowed
+                    phase,
+                    after_vamp=after_vamp,
+                    allowed_tools=allowed,
+                    first_turn=first_turn,
                 )
             )
         msg, aborted = await _call_model(chat, messages, deps.abort)
@@ -1022,6 +1086,7 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
             except ValueError as exc:
                 raise DecisionInvalid(str(exc)) from exc
         require_post_vamp_reasoning(decision, after_vamp=after_vamp)
+        require_first_rating(decision, first_turn=first_turn)
     except (DecisionInvalid, Exception) as exc:  # noqa: BLE001
         raw = exc_text(exc)
         _save_think(deps, mint, messages, reply or None, error=raw)
@@ -1084,6 +1149,9 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
         tool_name = None
         decision = decision.model_copy(update={"tool": None})
 
+    # new rating (first reply, or a revision) goes into state with everything else
+    seen = {**seen, **_rating_state(state, decision, steps, action, phase, tool_name)}
+
     # tool-only, or wait/hold + tool — fetch now; result on next think
     if tool_name and action in (None, "hold"):
         burn_look = action == "hold"
@@ -1121,19 +1189,22 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
             "narrative_updated": narrative_updated,
             "profit_pct": decision.profit_pct,
             "loss_pct": decision.loss_pct,
+            "rating": decision.rating,
+            "rating_reasoning": decision.rating_reasoning,
         },
     )
     log.info(
-        "THINK %s phase=%s action=%s tool=%s",
+        "THINK %s phase=%s action=%s tool=%s rating=%s",
         mint,
         phase,
         label,
         tool_name or "-",
+        decision.rating if decision.rating is not None else "-",
     )
     coin = state.get("coin") or {}
     shown_sol = decision.sol
     if action == "buy":
-        sized = _required_sol(deps, state)
+        sized = _required_sol(deps, state, price_now)
         if sized is not None:
             shown_sol = sized
     _emit(
@@ -1149,6 +1220,7 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
         sol=shown_sol,
         profit_pct=decision.profit_pct,
         loss_pct=decision.loss_pct,
+        rating=decision.rating,
     )
     # bare wait/hold → 10s before next think
     if action == "hold" and not tool_name:
@@ -1255,8 +1327,13 @@ async def _apply(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
         return {"last_action": "hold", "route": "stop"}
 
     if decision.action == "reject":
+        rated = _last_rating(state)
         result = await deps.tools.call(
-            "reject", mint=mint, reasoning=decision.reasoning
+            "reject",
+            mint=mint,
+            reasoning=decision.reasoning,
+            rating=rated[0],
+            rating_reasoning=rated[1],
         )
         if not result.get("ok"):
             return {
@@ -1281,14 +1358,22 @@ async def _apply(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
 
     if decision.action == "buy":
         fields = decision.buy_fields()
-        sized = _required_sol(deps, state)
-        if sized is not None and sized > 0:
-            fields["sol"] = sized
         # the peek at the start of the think can be a minute old. the fill
-        # price is the live tick right now, and that is the one we gate on.
+        # price is the live tick right now, and that is the one we gate on and size on.
         tick = await _live_tick(deps, mint)
         mcap = float(tick.fdv_usd) if tick is not None else None
-        low = _buy_mcap_block(mcap)
+        tick_price = float(tick.price_sol) if tick is not None else None
+        coin_now = state.get("coin") if isinstance(state.get("coin"), dict) else {}
+        sized = _required_sol(deps, state, tick_price)
+        if sized is not None and sized > 0:
+            fields["sol"] = sized
+        low = buy_block(
+            mcap,
+            live_ratio(tick_price, coin_now),
+            coin_now,
+            _settings(deps),
+            float(tick.sol_usd) if tick is not None else None,
+        )
         if low:
             log.info("BUY BLOCKED %s %s", mint, low)
             deps.memory.append_event(mint, "error", {"error": low})
@@ -1327,6 +1412,7 @@ async def _apply(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
             {
                 "sol": fields["sol"],
                 "buy_mcap_usd": mcap,
+                "impact_pct": _impact(result),
                 "profit_pct": fields["profit_pct"],
                 "loss_pct": fields["loss_pct"],
             },
@@ -1396,8 +1482,8 @@ async def _apply(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
         )
         # kept focus after a vamp alert → vamp was not better
         _dismiss_seen_vamps(deps, mint)
+        coin = state.get("coin") or {}
         if decision.tool:
-            coin = state.get("coin") or {}
             coin = await _fetch_tool_into_memory(
                 deps,
                 mint,
@@ -1434,6 +1520,7 @@ async def _apply(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
         {
             "flat": flat,
             "sell_mcap_usd": sold_mcap,
+            "impact_pct": _impact(result),
             **decision.sell_fields(),
         },
     )
@@ -1488,6 +1575,7 @@ async def _release(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
         "told_flat": None,
         "told_summary_empty": None,
         "route": "stop",
+        **_RATING_RESET,
     }
 
 
@@ -1499,6 +1587,13 @@ async def _close(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
     summary = deps.memory.prompt_window(mint).summary if mint else ""
     rid = state.get("round_id")
     rejected = state.get("last_action") == "reject"
+    if rid is not None and not rejected:
+        try:
+            deps.memory.save_round_rating(
+                int(rid), list(state.get("rating_history") or [])
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.info("RATING NOT STORED round=%s %s", rid, exc)
     facts = deps.memory.round_row(int(rid)) if rid is not None else None
     thesis = summary
     err = None
@@ -1608,6 +1703,7 @@ async def _close(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
         "last_narrative": thesis,
         "steps": int(state.get("steps") or 0) + 1,
         "route": "stop",
+        **_RATING_RESET,
     }
 
 
@@ -1788,6 +1884,8 @@ async def _run_agent_tool(
                 "reasoning": decision.reasoning,
                 "narrative": narrative if narrative_updated else None,
                 "narrative_updated": narrative_updated,
+                "rating": decision.rating,
+                "rating_reasoning": decision.rating_reasoning,
             },
         )
         _emit(
@@ -1993,6 +2091,7 @@ def _delta(
     window: Any,
     since: dict[str, Any] | None,
     onchain: str = "",
+    size_text: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """
     only what changed since the last think.
@@ -2005,6 +2104,8 @@ def _delta(
     told_phase = state.get("told_phase")
     if phase != told_phase:
         lines.append(f"phase: {phase}")
+    if state.get("rating") is not None:
+        lines.append(f"rating: {state.get('rating'):.1f}")
 
     holding = False
     peek_ok = isinstance(peek, dict) and bool(peek.get("ok"))
@@ -2012,9 +2113,14 @@ def _delta(
         live_mcap = peek.get("fdv_usd")
         if isinstance(live_mcap, (int, float)):
             lines.append(f"mcap_usd: {live_mcap:,.0f}")
+            if size_text:
+                lines.append(size_text)
         holding = bool(peek.get("holding"))
         if holding:
             lines.append(f"pnl_pct: {peek.get('pnl_pct')}")
+            move = peek.get("price_move_pct")
+            if isinstance(move, (int, float)):
+                lines.append(f"price_move_pct: {move:.2f}")
             held = peek.get("held_sec")
             if isinstance(held, (int, float)):
                 lines.append(f"held_sec: {int(held)}")
@@ -2059,7 +2165,7 @@ def _messages(
     state: LoopState,
     peek: Any,
     window: Any,
-    buy_sol: float | None = None,
+    size_txt: str | None = None,
     since: dict[str, Any] | None = None,
     opening: str | None = None,
     onchain: str = "",
@@ -2069,8 +2175,8 @@ def _messages(
 
     user message is only the live delta (mcap, onchain first look, events).
     """
-    del buy_sol, opening  # coin block is already baked into `prompt`
-    delta, seen = _delta(state, peek, window, since, onchain)
+    del opening  # coin block is already baked into `prompt`
+    delta, seen = _delta(state, peek, window, since, onchain, size_txt)
     return [
         {"role": "system", "content": prompt},
         {"role": "user", "content": delta},
@@ -2100,6 +2206,7 @@ def _thesis_messages(
         "buy_mcap_usd": _event_mcap(history, "buy", "buy_mcap_usd"),
         "sell_mcap_usd": _event_mcap(history, ("tpsl", "sell"), "sell_mcap_usd"),
         "narrative": (narrative or "").strip() or None,
+        **_rating_facts(state, facts),
     }
     lines = [f"{key}: {val}" for key, val in fields.items() if val not in (None, "")]
     if not history:
@@ -2133,27 +2240,63 @@ def _event_mcap(
     return found
 
 
-def _mcap_floor() -> float:
-    from archetype.config import get_settings
+def _rating_state(
+    state: LoopState,
+    decision: ThinkDecision,
+    step: int,
+    action: str | None,
+    phase: str,
+    tool: str | None,
+) -> dict[str, Any]:
+    """
+    state update for a reply that carried a rating. empty when it did not.
 
-    return float(get_settings().min_buy_mcap_usd)
-
-
-def _mcap_seen(mcap: Any) -> str:
-    if isinstance(mcap, (int, float)):
-        return f"${float(mcap):,.0f}"
-    return "unknown"
-
-
-def _handoff_block(mcap: Any) -> str | None:
-    """coin never reaches the agent when the live market cap is under the floor."""
-    floor = _mcap_floor()
-    if isinstance(mcap, (int, float)) and float(mcap) >= floor:
-        return None
-    return (
-        f"market cap is {_mcap_seen(mcap)}, under ${floor:,.0f}. "
-        "skipped before the agent saw it."
+    a rating_reasoning with no rating is dropped (it has nothing to explain).
+    """
+    if decision.rating is None:
+        return {}
+    history = list(state.get("rating_history") or [])
+    history.append(
+        {
+            "step": step,
+            "rating": decision.rating,
+            "reasoning": decision.rating_reasoning,
+            "action": _label_action(action, phase) if action else None,
+            "tool": tool,
+        }
     )
+    return {"rating": decision.rating, "rating_history": history}
+
+
+def _last_rating(state: LoopState) -> tuple[float | None, str | None]:
+    """latest rating and its reasoning, or (None, None) if it never rated this coin."""
+    history = list(state.get("rating_history") or [])
+    if not history:
+        return state.get("rating"), None
+    last = history[-1]
+    return last.get("rating"), last.get("reasoning")
+
+
+def _rating_facts(state: LoopState, facts: dict[str, Any] | None) -> dict[str, Any]:
+    """first / last rating and how far the price really went, for the thesis facts."""
+    facts = facts or {}
+    rated = [
+        h for h in (state.get("rating_history") or []) if h.get("rating") is not None
+    ]
+    initial = rated[0]["rating"] if rated else facts.get("rating_initial")
+    final = rated[-1]["rating"] if rated else facts.get("rating_final")
+    out: dict[str, Any] = {"rating_initial": initial, "rating_final": final}
+    for key in ("peak_gain_pct", "max_drawdown_pct"):
+        val = facts.get(key)
+        out[key] = round(float(val), 2) if isinstance(val, (int, float)) else None
+    return out
+
+
+def _impact(result: Any) -> float | None:
+    """price impact of the fill in a buy/sell tool result, 2 decimals. None if it filled at spot."""
+    fill = result.get("fill") if isinstance(result, dict) else None
+    val = fill.get("impact_pct") if isinstance(fill, dict) else None
+    return round(float(val), 2) if isinstance(val, (int, float)) else None
 
 
 async def _live_tick(deps: LoopDeps, mint: str) -> Any:
@@ -2165,17 +2308,6 @@ async def _live_tick(deps: LoopDeps, mint: str) -> Any:
     if tick is not None:
         return tick
     return await live.wait_latest(mint, timeout=5)
-
-
-def _buy_mcap_block(mcap: Any) -> str | None:
-    """refuse the buy when market cap is under the floor. empty means it can go through."""
-    floor = _mcap_floor()
-    if isinstance(mcap, (int, float)) and float(mcap) >= floor:
-        return None
-    return (
-        f"market cap is {_mcap_seen(mcap)}, under ${floor:,.0f}. too low to buy. "
-        "reject this coin, or wait if you think market cap will get back above that."
-    )
 
 
 def _parse_thesis(raw: str) -> str:

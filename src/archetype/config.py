@@ -78,25 +78,34 @@ class Settings(BaseSettings):
     ingest_launchlab: bool = True
     ingest_meteora_dbc: bool = True
 
-    # fixed buy size from migration mcap. the prompt and the buy path both use these.
-    buy_mcap_small_usd: float = 50_000
-    buy_mcap_mid_usd: float = 125_000
+    # thresholds are ratios of the coin's own migration market cap (M), measured the same
+    # way as the live price (price_now / migration_price). the prompt and buy path share them.
+    # live mcap under filter_floor_ratio * M when the coin is popped = dropped before the agent.
+    filter_floor_ratio: float = 0.50
+    # the agent can watch a coin under this but cannot buy it.
+    buy_floor_ratio: float = 0.75
+    buy_mid_ratio: float = 1.20
+    buy_large_ratio: float = 1.75
     buy_sol_small: float = 3.0
     buy_sol_mid: float = 5.0
     buy_sol_large: float = 10.0
-    # refuse a buy under this market cap. the agent can wait or reject.
-    min_buy_mcap_usd: float = 20_000
 
-    def buy_sol_for_mcap(self, mcap_usd: float | None) -> float:
-        """sol to spend. missing mcap uses the smallest size."""
-        if mcap_usd is None:
+    # paper fills: price impact from the live reserves is always on. no network fee.
+    # the pool fee is not built yet, so this flag only logs a warning for now.
+    paper_pool_fee_enabled: bool = False
+    # log a warning when one fill moves the pool more than this many percent
+    paper_impact_warn_pct: float = 10.0
+
+    def buy_sol_for_ratio(self, ratio: float | None) -> float:
+        """sol to spend at this live-mcap / migration-mcap ratio. unknown ratio = smallest size."""
+        if ratio is None:
             return float(self.buy_sol_small)
-        mcap = float(mcap_usd)
-        if mcap < float(self.buy_mcap_small_usd):
-            return float(self.buy_sol_small)
-        if mcap < float(self.buy_mcap_mid_usd):
+        r = float(ratio)
+        if r >= float(self.buy_large_ratio):
+            return float(self.buy_sol_large)
+        if r >= float(self.buy_mid_ratio):
             return float(self.buy_sol_mid)
-        return float(self.buy_sol_large)
+        return float(self.buy_sol_small)
 
     def resolved_active_context_db(self) -> Path:
         """path to the sliding-window context db."""
@@ -149,12 +158,15 @@ def get_settings() -> Settings:
         "agent_loop_enabled",
         "ingest_launchlab",
         "ingest_meteora_dbc",
-        "buy_mcap_small_usd",
-        "buy_mcap_mid_usd",
+        "filter_floor_ratio",
+        "buy_floor_ratio",
+        "buy_mid_ratio",
+        "buy_large_ratio",
         "buy_sol_small",
         "buy_sol_mid",
         "buy_sol_large",
-        "min_buy_mcap_usd",
+        "paper_pool_fee_enabled",
+        "paper_impact_warn_pct",
     ):
         if key in yaml_data:
             flat[key] = yaml_data[key]
@@ -166,4 +178,23 @@ def get_settings() -> Settings:
         if "port" in api:
             flat["port"] = api["port"]
 
+    _warn_old_keys(yaml_data)
     return Settings(**flat)
+
+
+# the usd buy levels were replaced by ratios of each coin's migration mcap
+_OLD_USD_KEYS = ("buy_mcap_small_usd", "buy_mcap_mid_usd", "min_buy_mcap_usd")
+
+
+def _warn_old_keys(yaml_data: dict[str, Any]) -> None:
+    """log once if yaml or env still sets the old usd buy levels. they do nothing now."""
+    import logging
+    import os
+
+    for key in _OLD_USD_KEYS:
+        if key in yaml_data or f"ARCHETYPE_{key.upper()}" in os.environ:
+            logging.getLogger("archetype.config").warning(
+                "%s is no longer used. buy levels are ratios of migration mcap now "
+                "(filter_floor_ratio, buy_floor_ratio, buy_mid_ratio, buy_large_ratio)",
+                key,
+            )

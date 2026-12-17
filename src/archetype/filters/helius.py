@@ -180,6 +180,51 @@ class HeliusRpc:
             quote = self.get_token_account_balance(quote_ata)
         return base, quote
 
+    def get_vaults_and_pool(
+        self, base_ata: str, quote_ata: str, pool_addr: str
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bytes | None]:
+        """
+        both vault balances plus the raw pool account bytes in one rpc.
+
+        pumpswap needs the pool account too (virtual quote). jsonParsed hands back
+        base64 for accounts it cant parse, so one getMultipleAccounts covers all three.
+        falls back to the old pair call (pool bytes None) if the shape is weird.
+        """
+        import base64
+
+        try:
+            values = self.get_multiple_accounts(
+                [base_ata, quote_ata, pool_addr], encoding="jsonParsed"
+            )
+        except Exception as exc:  # noqa: BLE001
+            log.debug("batch vault+pool failed, falling back: %s", exc)
+            base, quote = self.get_token_balances_pair(base_ata, quote_ata)
+            return base, quote, None
+
+        def _bal(acct: dict[str, Any] | None) -> dict[str, Any] | None:
+            data = (acct or {}).get("data")
+            if not isinstance(data, dict):
+                return None
+            ta = ((data.get("parsed") or {}).get("info") or {}).get("tokenAmount")
+            return ta if isinstance(ta, dict) else None
+
+        base = _bal(values[0] if values else None)
+        quote = _bal(values[1] if len(values) > 1 else None)
+        if base is None:
+            base = self.get_token_account_balance(base_ata)
+        if quote is None:
+            quote = self.get_token_account_balance(quote_ata)
+
+        pool_bytes: bytes | None = None
+        pool_acct = values[2] if len(values) > 2 else None
+        data = (pool_acct or {}).get("data")
+        if isinstance(data, list) and data and isinstance(data[0], str):
+            try:
+                pool_bytes = base64.b64decode(data[0])
+            except Exception:  # noqa: BLE001
+                pool_bytes = None
+        return base, quote, pool_bytes
+
     def get_token_largest_accounts(self, mint: str) -> list[dict[str, Any]]:
         """largest holders of a mint (empty list if not ready yet)."""
         try:

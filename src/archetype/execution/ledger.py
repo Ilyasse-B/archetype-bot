@@ -14,6 +14,36 @@ from pathlib import Path
 from typing import Any
 
 
+# columns added after the first ledgers existed. new dbs get them from the migrate step too,
+# so there is one list to edit. (impact = cost vs spot, always >= 0)
+_ROUND_COLS = {
+    "entry_spot_price_sol": "REAL",
+    "entry_impact_pct": "REAL",
+    "exit_impact_pct": "REAL",
+    # best / worst spot move vs entry while the round was open (execution/excursion.py)
+    "peak_gain_pct": "REAL",
+    "max_drawdown_pct": "REAL",
+    # the agent's own 0..1 rating of the coin: first, last, and every revision as json
+    "rating_initial": "REAL",
+    "rating_final": "REAL",
+    "rating_history": "TEXT",
+}
+_FILL_COLS = {
+    "spot_price_sol": "REAL",
+    "impact_pct": "REAL",
+}
+
+
+def add_missing_columns(
+    conn: sqlite3.Connection, table: str, cols: dict[str, str]
+) -> None:
+    """additive ALTER for dbs created before these columns. never drops or rewrites anything."""
+    have = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    for name, decl in cols.items():
+        if name not in have:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+
+
 def ensure_trade_ledger(ledger_path: Path) -> None:
     """create fills + rounds tables (idempotent)."""
     ledger_path.parent.mkdir(parents=True, exist_ok=True)
@@ -70,6 +100,8 @@ def ensure_trade_ledger(ledger_path: Path) -> None:
                 ON trade_fills(mint, id);
             """
         )
+        add_missing_columns(conn, "trade_rounds", _ROUND_COLS)
+        add_missing_columns(conn, "trade_fills", _FILL_COLS)
         conn.commit()
 
 
@@ -114,16 +146,24 @@ def record_fill(
     pnl_sol: float | None = None,
     name: str | None = None,
     symbol: str | None = None,
+    spot_price_sol: float | None = None,
+    impact_pct: float | None = None,
 ) -> int:
-    """append one buy/sell leg; returns fill id."""
+    """
+    append one buy/sell leg; returns fill id.
+
+    price_sol is what we actually paid / got per token. spot_price_sol is the pool's
+    spot at that moment and impact_pct the gap between them (None = filled at spot).
+    """
     ensure_trade_ledger(ledger_path)
     with sqlite3.connect(ledger_path) as conn:
         cur = conn.execute(
             """
             INSERT INTO trade_fills
                 (round_id, mint, side, mode, sol, tokens, price_sol,
-                 fdv_usd, cost_basis_sol, pnl_sol, name, symbol)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 fdv_usd, cost_basis_sol, pnl_sol, name, symbol,
+                 spot_price_sol, impact_pct)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 int(round_id),
@@ -138,6 +178,8 @@ def record_fill(
                 pnl_sol,
                 name,
                 symbol,
+                spot_price_sol,
+                impact_pct,
             ),
         )
         conn.commit()
@@ -211,7 +253,7 @@ def finalize_round(
     with sqlite3.connect(ledger_path) as conn:
         conn.row_factory = sqlite3.Row
         fills = conn.execute(
-            "SELECT side, sol, price_sol, fdv_usd, timestamp "
+            "SELECT side, sol, price_sol, fdv_usd, timestamp, spot_price_sol, impact_pct "
             "FROM trade_fills WHERE round_id = ? ORDER BY id ASC",
             (int(round_id),),
         ).fetchall()
@@ -227,6 +269,9 @@ def finalize_round(
         sell_n = 0
         first_buy_price = None
         first_buy_fdv = None
+        first_buy_spot = None
+        first_buy_impact = None
+        last_sell_impact = None
         last_sell_price = exit_price_sol
         last_sell_fdv = exit_fdv_usd
 
@@ -239,10 +284,13 @@ def finalize_round(
                     first_buy_fdv = (
                         float(f["fdv_usd"]) if f["fdv_usd"] is not None else None
                     )
+                    first_buy_spot = f["spot_price_sol"]
+                    first_buy_impact = f["impact_pct"]
             elif f["side"] == "sell":
                 sold += float(f["sol"])
                 sell_n += 1
                 last_sell_price = float(f["price_sol"])
+                last_sell_impact = f["impact_pct"]
                 if f["fdv_usd"] is not None:
                     last_sell_fdv = float(f["fdv_usd"])
 
@@ -283,7 +331,10 @@ def finalize_round(
                 buy_count = ?,
                 sell_count = ?,
                 time_held_seconds = ?,
-                closed_at = CURRENT_TIMESTAMP
+                closed_at = CURRENT_TIMESTAMP,
+                entry_spot_price_sol = ?,
+                entry_impact_pct = ?,
+                exit_impact_pct = ?
             WHERE id = ?
             """,
             (
@@ -300,6 +351,9 @@ def finalize_round(
                 buy_n,
                 sell_n,
                 held,
+                first_buy_spot if first_buy_spot is not None else entry_price,
+                first_buy_impact,
+                last_sell_impact,
                 int(round_id),
             ),
         )

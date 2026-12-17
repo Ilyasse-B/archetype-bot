@@ -30,7 +30,7 @@ def render_coin_block(
     *,
     mint: str | None,
     coin: dict[str, Any] | None,
-    buy_sol: float | None = None,
+    levels: str | None = None,
     snapshot: str = "",
 ) -> str:
     """
@@ -104,12 +104,9 @@ def render_coin_block(
     if desc:
         add("description", desc[:400], "from the token metadata")
 
-    if buy_sol is not None:
-        add(
-            "required_buy_sol",
-            buy_sol,
-            "the amount of SOL that will be bought once you decide to buy",
-        )
+    # this coin's own market cap levels for buying (already a "key: text — note" line)
+    if levels:
+        lines.append(levels)
 
     for key, value in _parse_snapshot(snapshot):
         note = _SNAPSHOT_NOTES.get(key, "from the coin snapshot")

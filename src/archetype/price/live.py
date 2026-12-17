@@ -12,6 +12,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
+from archetype.execution.excursion import observe as observe_excursion
 from archetype.filters.helius import HeliusRpc
 from archetype.price.models import PriceTick
 from archetype.price.stream import aiter_price_ticks_ws
@@ -145,6 +146,8 @@ class LivePrices:
                         ledger_path=self.ledger_path,
                     ):
                         self._latest[mint] = tick
+                        # peak / drawdown for a held coin (no-op otherwise)
+                        observe_excursion(mint, tick.price_sol)
                         ev = self._ready.get(mint)
                         if ev is not None and not ev.is_set():
                             ev.set()

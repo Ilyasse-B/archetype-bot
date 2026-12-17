@@ -149,7 +149,7 @@ class AgentLoop:
                 prompt=load_system_prompt(self.settings),
                 thesis_prompt=load_thesis_prompt(),
                 emit=_emit,
-                buy_sol=self.settings.buy_sol_for_mcap,
+                buy_sol=self.settings.buy_sol_for_ratio,
                 abort=asyncio.Event(),
                 abort_reason=None,
                 vamp=self.vamp,

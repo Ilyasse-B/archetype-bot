@@ -12,6 +12,11 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from archetype.execution.ledger import add_missing_columns
+
+# the agent's 0..1 rating at the moment it rejected, and why. null for rejects it never rated
+_REJECT_COLS = {"rating": "REAL", "rating_reasoning": "TEXT"}
+
 
 def ensure_agent_tables(ledger_path: Path) -> None:
     """idempotent create for rejects + reviews."""
@@ -29,6 +34,7 @@ def ensure_agent_tables(ledger_path: Path) -> None:
             )
             """
         )
+        add_missing_columns(conn, "agent_rejects", _REJECT_COLS)
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS agent_reviews (
@@ -58,14 +64,17 @@ def record_reject(
     *,
     reasoning: str = "manual reject (cli trade stream)",
     decision: str = "reject",
+    rating: float | None = None,
+    rating_reasoning: str | None = None,
 ) -> int:
     """append to agent_rejects; returns row id."""
     ensure_agent_tables(ledger_path)
     with sqlite3.connect(ledger_path) as conn:
         cur = conn.execute(
-            "INSERT INTO agent_rejects (mint, reasoning, decision) "
-            "VALUES (?, ?, ?)",
-            (mint, reasoning, decision),
+            "INSERT INTO agent_rejects "
+            "(mint, reasoning, decision, rating, rating_reasoning) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (mint, reasoning, decision, rating, rating_reasoning),
         )
         conn.commit()
         return int(cur.lastrowid)

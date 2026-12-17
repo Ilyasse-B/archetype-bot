@@ -72,6 +72,30 @@ class PoolInfo:
     lp_supply: int
     coin_creator: str | None
     index: int
+    # pumpswap only: raw i128 virtual quote the amm adds to the vault when it prices swaps
+    virtual_quote_raw: int = 0
+
+    @property
+    def is_pump_amm(self) -> bool:
+        """pumpswap pools have an lp mint, cpmm / damm ones are parsed without it."""
+        return bool(self.lp_mint)
+
+
+# pumpswap Pool account: virtual_quote_reserves is an i128 right after the two bool flags
+_PUMP_VQ_OFFSET = 245
+_PUMP_VQ_END = _PUMP_VQ_OFFSET + 16
+
+
+def parse_pump_virtual_quote(data: bytes) -> int:
+    """
+    raw virtual_quote_reserves from a pumpswap Pool account.
+
+    the amm prices swaps on vault + this number, so vault-only price reads low.
+    older pools were made before the field existed and are shorter, so 0 for those.
+    """
+    if len(data) < _PUMP_VQ_END:
+        return 0
+    return int.from_bytes(data[_PUMP_VQ_OFFSET:_PUMP_VQ_END], "little", signed=True)
 
 
 def bonding_curve_pda(mint: str) -> str:
@@ -154,6 +178,7 @@ def parse_pool(address: str, data_b64: str) -> PoolInfo:
     quote_ata = str(Pubkey.from_bytes(data[171:203]))
     lp_supply = struct.unpack_from("<Q", data, 203)[0]
     coin_creator = str(Pubkey.from_bytes(data[211:243])) if len(data) >= 243 else None
+    virtual_quote_raw = parse_pump_virtual_quote(data)
     return PoolInfo(
         address=address,
         creator=creator,
@@ -165,6 +190,7 @@ def parse_pool(address: str, data_b64: str) -> PoolInfo:
         lp_supply=lp_supply,
         coin_creator=coin_creator,
         index=index,
+        virtual_quote_raw=virtual_quote_raw,
     )
 
 

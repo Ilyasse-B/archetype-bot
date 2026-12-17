@@ -59,6 +59,7 @@ def _tick_from_body(
         name=getattr(body, "name", None),
         symbol=getattr(body, "symbol", None),
         source="cli",
+        reserves_real=False,
     )
 
 
@@ -124,6 +125,8 @@ def _pos_dict(
         "tokens": pos.tokens,
         "cost_sol": pos.cost_sol,
         "entry_price_sol": pos.entry_price_sol,
+        "entry_spot_price_sol": pos.entry_spot_price_sol,
+        "entry_impact_pct": pos.entry_impact_pct,
         "entry_fdv_usd": pos.entry_fdv_usd,
         "initial_cost_sol": pos.initial_cost_sol,
         "pool": pos.pool,
@@ -146,6 +149,8 @@ def _fill_dict(fill: Any) -> dict[str, Any]:
         "sol": fill.sol,
         "tokens": fill.tokens,
         "price_sol": fill.price_sol,
+        "spot_price_sol": getattr(fill, "spot_price_sol", None),
+        "impact_pct": getattr(fill, "impact_pct", None),
         "fdv_usd": fill.fdv_usd,
         "wallet_sol": fill.wallet_sol,
         "pnl_sol": fill.pnl_sol,

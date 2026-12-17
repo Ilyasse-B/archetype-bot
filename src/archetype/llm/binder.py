@@ -278,7 +278,12 @@ class AgentToolkit:
             levels = await kit.tpsl.set_levels(use, **kw)
             return {"ok": True, **kit.tpsl.levels_dict(use), "active": levels.active}
 
-        async def reject(mint: str = "", reasoning: str = "") -> dict[str, Any]:
+        async def reject(
+            mint: str = "",
+            reasoning: str = "",
+            rating: float | None = None,
+            rating_reasoning: str | None = None,
+        ) -> dict[str, Any]:
             denied = kit._need("free")
             if denied:
                 return denied
@@ -287,7 +292,12 @@ class AgentToolkit:
                 return err or _deny("mint required")
             text = reasoning.strip() or "agent reject"
             return await asyncio.to_thread(
-                agent_reject, kit.ledger_path, use, reasoning=text
+                agent_reject,
+                kit.ledger_path,
+                use,
+                reasoning=text,
+                rating=rating,
+                rating_reasoning=rating_reasoning,
             )
 
         return {

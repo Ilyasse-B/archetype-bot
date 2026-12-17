@@ -601,6 +601,7 @@ def buy_cmd(
         f"tokens={float(fill.get('tokens') or 0):,.4f}  "
         f"@ {float(fill.get('price_sol') or 0):.10g} SOL  "
         f"FDV=${float(fill.get('fdv_usd') or 0):,.0f}"
+        f"{_impact_bit(fill)}"
     )
     pos = _position_from_api(fill.get("position"))
     console.print(
@@ -760,6 +761,7 @@ def sell_cmd(
         f"PnL={sign}{pnl:.4f} SOL ({sign}{pct:.2f}%)  "
         f"@ {float(fill.get('price_sol') or 0):.10g} SOL  "
         f"FDV=${float(fill.get('fdv_usd') or 0):,.0f}"
+        f"{_impact_bit(fill)}"
     )
     pos = fill.get("position")
     if pos:
@@ -775,6 +777,12 @@ def sell_cmd(
         console.print(
             f"[dim]wallet={float(fill.get('wallet_sol') or 0):.4f} SOL[/dim]"
         )
+
+
+def _impact_bit(fill: dict) -> str:
+    """"  impact=2.31%" for a fill that went through the pool maths, empty for a spot fill."""
+    imp = fill.get("impact_pct")
+    return f"  impact={float(imp):.2f}%" if isinstance(imp, (int, float)) else ""
 
 
 balance_app = typer.Typer(

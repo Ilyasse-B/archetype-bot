@@ -44,6 +44,15 @@ class Position:
     # take-profit / stop-loss % (from trade_rounds; not stored on positions row)
     profit_pct: float | None = None
     loss_pct: float | None = None
+    # pool spot at the buy and what the buy cost over it. entry_price_sol is what we
+    # actually paid per token, so it sits above the spot by the impact.
+    entry_spot_price_sol: float | None = None
+    entry_impact_pct: float | None = None
+
+    @property
+    def spot_entry(self) -> float:
+        """spot price at entry. old rows and spot fills fall back to the paid price."""
+        return self.entry_spot_price_sol or self.entry_price_sol
 
     @property
     def label(self) -> str:
@@ -76,7 +85,9 @@ def ensure_wallet(ledger_path: Path, *, start_sol: float = DEFAULT_START_SOL) ->
                 bought_sol REAL NOT NULL DEFAULT 0,
                 sold_sol REAL NOT NULL DEFAULT 0,
                 round_id INTEGER,
-                opened_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                opened_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                entry_spot_price_sol REAL,
+                entry_impact_pct REAL
             );
             """
         )
@@ -128,6 +139,12 @@ def _migrate_positions(conn: sqlite3.Connection) -> None:
         )
     if "round_id" not in cols:
         conn.execute("ALTER TABLE paper_positions ADD COLUMN round_id INTEGER")
+    if "entry_spot_price_sol" not in cols:
+        conn.execute(
+            "ALTER TABLE paper_positions ADD COLUMN entry_spot_price_sol REAL"
+        )
+    if "entry_impact_pct" not in cols:
+        conn.execute("ALTER TABLE paper_positions ADD COLUMN entry_impact_pct REAL")
 
 
 def get_balance(ledger_path: Path) -> float:
@@ -177,7 +194,8 @@ def reset_wallet(
 _POS_COLS = (
     "id, mint, name, symbol, tokens, cost_sol, "
     "entry_price_sol, entry_fdv_usd, initial_cost_sol, pool, "
-    "bought_sol, sold_sol, round_id, opened_at"
+    "bought_sol, sold_sol, round_id, opened_at, "
+    "entry_spot_price_sol, entry_impact_pct"
 )
 
 
@@ -219,13 +237,16 @@ def upsert_position(
     bought_sol: float | None = None,
     sold_sol: float | None = None,
     round_id: int | None = None,
+    entry_spot_price_sol: float | None = None,
+    entry_impact_pct: float | None = None,
 ) -> Position:
-    """insert or replace open position for mint."""
+    """insert or replace open position for mint. entry spot / impact keep their old value when None."""
     ensure_wallet(ledger_path)
     with sqlite3.connect(ledger_path) as conn:
         conn.row_factory = sqlite3.Row
         existing = conn.execute(
-            "SELECT id, pool, bought_sol, sold_sol, round_id "
+            "SELECT id, pool, bought_sol, sold_sol, round_id, "
+            "entry_spot_price_sol, entry_impact_pct "
             "FROM paper_positions WHERE mint = ?",
             (mint,),
         ).fetchone()
@@ -250,13 +271,24 @@ def upsert_position(
                     else None
                 )
             )
+            spot_val = (
+                entry_spot_price_sol
+                if entry_spot_price_sol is not None
+                else existing["entry_spot_price_sol"]
+            )
+            impact_val = (
+                entry_impact_pct
+                if entry_impact_pct is not None
+                else existing["entry_impact_pct"]
+            )
             conn.execute(
                 """
                 UPDATE paper_positions SET
                     name = ?, symbol = ?, tokens = ?, cost_sol = ?,
                     entry_price_sol = ?, entry_fdv_usd = ?,
                     initial_cost_sol = ?, pool = ?,
-                    bought_sol = ?, sold_sol = ?, round_id = ?
+                    bought_sol = ?, sold_sol = ?, round_id = ?,
+                    entry_spot_price_sol = ?, entry_impact_pct = ?
                 WHERE mint = ?
                 """,
                 (
@@ -271,6 +303,8 @@ def upsert_position(
                     bought_val,
                     sold_val,
                     round_val,
+                    spot_val,
+                    impact_val,
                     mint,
                 ),
             )
@@ -282,8 +316,9 @@ def upsert_position(
                 INSERT INTO paper_positions
                     (mint, name, symbol, tokens, cost_sol,
                      entry_price_sol, entry_fdv_usd, initial_cost_sol, pool,
-                     bought_sol, sold_sol, round_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     bought_sol, sold_sol, round_id,
+                     entry_spot_price_sol, entry_impact_pct)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     mint,
@@ -298,6 +333,8 @@ def upsert_position(
                     bought_val,
                     sold_val,
                     int(round_id) if round_id is not None else None,
+                    entry_spot_price_sol,
+                    entry_impact_pct,
                 ),
             )
         conn.commit()
@@ -349,4 +386,15 @@ def _row_to_pos(row: sqlite3.Row) -> Position:
         bought_sol=float(bought),
         sold_sol=float(sold),
         round_id=int(round_id) if round_id is not None else None,
+        entry_spot_price_sol=(
+            float(row["entry_spot_price_sol"])
+            if "entry_spot_price_sol" in keys
+            and row["entry_spot_price_sol"] is not None
+            else None
+        ),
+        entry_impact_pct=(
+            float(row["entry_impact_pct"])
+            if "entry_impact_pct" in keys and row["entry_impact_pct"] is not None
+            else None
+        ),
     )

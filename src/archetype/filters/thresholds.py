@@ -63,7 +63,9 @@ MAX_UI_SUPPLY = 10_000_000_000  # 10B
 class FilterThresholds:
     """numeric gates for a single-pass migrate filter."""
 
-    min_market_cap_usd: float = 10_000.0
+    # garbage guard only. what a coin has to hold afterwards is a ratio of its own
+    # migration mcap (filter_floor_ratio / buy_floor_ratio in config), not a dollar level.
+    min_market_cap_usd: float = 3_000.0
     # hard floor — birdeye global_fees_paid must clear this or we reject
     min_global_fees_sol: float = 2.0
     # cleared the hard floor but still under this → PASS + fees_check_needed

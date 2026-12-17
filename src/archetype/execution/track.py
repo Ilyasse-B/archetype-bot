@@ -13,6 +13,7 @@ from rich.console import Console
 from rich.live import Live
 from rich.text import Text
 
+from archetype.execution.swapsim import quote_sell
 from archetype.execution.wallet import Position
 from archetype.filters.helius import HeliusRpc
 from archetype.price.models import PriceTick
@@ -20,18 +21,45 @@ from archetype.price.resolve import ResolvedPool
 from archetype.price.stream import aiter_price_ticks_ws
 
 
-def round_mark(pos: Position, price_sol: float) -> tuple[float, float, float]:
+def round_mark(
+    pos: Position, price_sol: float, tick: PriceTick | None = None
+) -> tuple[float, float, float]:
     """
     aggregated round mark-to-market.
 
     pnl = (sold_proceeds + remaining_value) - bought
+    with a tick that has real reserves the remaining value is what a sell would return
+    right now (price impact included), not tokens * spot. without one it is tokens * spot.
     """
     bought = pos.bought_sol if pos.bought_sol > 0 else pos.cost_sol
     value_sol = pos.tokens * price_sol
+    quote = quote_sell(tick, pos.tokens) if tick is not None else None
+    if quote is not None:
+        value_sol = quote.amount_out
     total = pos.sold_sol + value_sol
     pnl_sol = total - bought
     pnl_pct = (pnl_sol / bought * 100.0) if bought > 0 else 0.0
     return value_sol, pnl_sol, pnl_pct
+
+
+def spot_move_pct(pos: Position, price_sol: float) -> float:
+    """pool spot vs the spot we bought at, in percent. this is what tp/sl and peak/drawdown use."""
+    entry = pos.spot_entry
+    if entry <= 0:
+        return 0.0
+    return (price_sol / entry - 1.0) * 100.0
+
+
+def trigger_pct(pos: Position, tick: PriceTick) -> float:
+    """
+    the number tp/sl compare against the agent's levels.
+
+    spot move since entry. after a partial sell (cli only) the old aggregated round pnl is
+    kept because the spot move no longer says how the bag as a whole is doing.
+    """
+    if pos.sold_sol > 1e-9:
+        return round_mark(pos, tick.price_sol, tick)[2]
+    return spot_move_pct(pos, tick.price_sol)
 
 
 def format_position_header(pos: Position) -> str:
@@ -73,7 +101,8 @@ def format_watch_line(tick: PriceTick, pos: Position | None = None) -> Text:
     t.append(f"FDV=${tick.fdv_usd:,.0f}  ", style="cyan bold")
     t.append(f"price={tick.price_sol:.10g} SOL  ")
     if pos is not None:
-        value_sol, pnl_sol, pnl_pct = round_mark(pos, tick.price_sol)
+        value_sol, pnl_sol, pnl_pct = round_mark(pos, tick.price_sol, tick)
+        move = spot_move_pct(pos, tick.price_sol)
         color = "green" if pnl_sol >= 0 else "red"
         sign = "+" if pnl_sol >= 0 else ""
         t.append(f"left={value_sol:.4f} SOL  ")
@@ -81,6 +110,7 @@ def format_watch_line(tick: PriceTick, pos: Position | None = None) -> Text:
             f"PnL={sign}{pnl_sol:.4f} SOL ({sign}{pnl_pct:.2f}%)",
             style=color,
         )
+        t.append(f"  spot={move:+.2f}%", style="dim")
         tpsl = format_tpsl_bits(pos)
         if tpsl:
             t.append("  ")

@@ -13,12 +13,12 @@ Actions you can choose now: buy, reject, or wait.
 - reject if you do not think you can make profit and do not like the coin.
 - wait if you want to look again later. You may wait with no tool just to watch market cap move.
 
-When you buy, the buy will not go through until you specify profit_pct and loss_pct in that same JSON object. profit_pct is the take-profit percentage; the system carries it out in the background once that target is reached (any number above 0). loss_pct is the stop-loss percentage; same background behaviour once hit (any number above 0 and below 100). You decide these values based on how well you think the coin can perform, and based on previous trading data. You do not choose the SOL buy size — the system will do it for you.
+When you buy, the buy will not go through until you specify profit_pct and loss_pct in that same JSON object. profit_pct is the take-profit percentage; the system carries it out in the background once that target is reached (any number above 0). loss_pct is the stop-loss percentage; same background behaviour once hit (any number above 0 and below 100). You decide these values based on how well you think the coin can perform, and based on previous trading data. You do not choose the SOL buy size — the system sets it from the coin's market cap, and each look shows required_buy_sol. buy_levels_usd on the coin gives this coin's own market cap levels. Under the buy floor a buy is refused, so you can only wait or reject until market cap is back above it.
 
 How you should respond:
-{"action":"buy","narrative":"what the coin is about","reasoning":"why buy","profit_pct":X,"loss_pct":Y}
-{"action":"reject","narrative":"what the coin is about","reasoning":"why skip"}
-{"action":"wait","narrative":"what the coin is about","reasoning":"why look again later. not bought."}
+{"action":"buy","narrative":"what the coin is about","reasoning":"why buy","profit_pct":X,"loss_pct":Y,"rating_reasoning":"why this rating","rating":R}
+{"action":"reject","narrative":"what the coin is about","reasoning":"why skip","rating_reasoning":"why this rating","rating":R}
+{"action":"wait","narrative":"what the coin is about","reasoning":"why look again later. not bought.","rating_reasoning":"why this rating","rating":R}
 narrative is your one-line story of what the coin is — a meme, an animal, a project, a tweet from someone important, or whatever it is.
 {{/PHASE_SEARCHING}}
 
@@ -33,6 +33,8 @@ How you should respond:
 {"action":"revise_tpsl","reasoning":"why tighten the levels you set","profit_pct":X,"loss_pct":Y}
 {"action":"sell","reasoning":"why you sold"}
 {{/PHASE_LOCKED}}
+
+Rating. rating (0.0 to 1.0, in steps of 0.1) is your own estimate of how this coin will perform if you buy it: 0 to 0.5 underperforms and likely loses money; 0.5 to 0.7 a marginal profit, about 1% to 50%; 0.7 to 0.8 a good profit, about 50% to 100%; 0.8 to 1.0 a strong run, over 100% (2x or more). Give your best estimate even with little information. rating_reasoning is one short sentence on why. Both go last in the reply, rating_reasoning then rating, and are needed on your first reply for this coin. Later they are optional: add them when your view changes. Your current rating shows in updates. Your rating should influence the take-profit and stop-loss you set or revise.
 
 Live mcap_usd and "since last peek: +X% in Ys (...)" are already on every card after the first look. The Ys is how long that move took. So you do not need to call the metrics tool to find out the current marketcap.
 

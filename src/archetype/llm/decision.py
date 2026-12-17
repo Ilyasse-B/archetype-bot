@@ -8,6 +8,7 @@ you can set either, or both. tools are never valid action values.
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
@@ -16,6 +17,8 @@ from archetype.llm.tools_catalog import CALLABLE_TOOLS, is_callable_tool, norm_t
 
 # keep in sync with archetype.tools.website.MAX_WEBSITE_PICKS / ai_ask.MAX_AI_URLS
 _MAX_WEBSITE_URLS = 3
+
+log = logging.getLogger("archetype.decision")
 
 # trade / phase verbs only — never metrics/safety/dex/wallets
 ThinkAction = Literal["reject", "hold", "buy", "revise_tpsl", "sell"]
@@ -62,6 +65,9 @@ class ThinkDecision(BaseModel):
     # revise_tpsl — clear wins over a new pct
     clear_profit: bool = False
     clear_loss: bool = False
+    # 0.0 to 1.0 in tenths. the model's own expectation for the coin.
+    rating: float | None = None
+    rating_reasoning: str | None = None
 
     @field_validator("action", mode="before")
     @classmethod
@@ -98,6 +104,33 @@ class ThinkDecision(BaseModel):
         if isinstance(value, str):
             return value.strip()
         return value
+
+    @field_validator("rating", mode="before")
+    @classmethod
+    def _snap_rating(cls, value: Any) -> Any:
+        """nearest tenth inside 0..1. junk becomes None, we log what we changed."""
+        if value in (None, ""):
+            return None
+        if isinstance(value, bool):
+            return None
+        try:
+            num = float(value)
+        except (TypeError, ValueError):
+            log.info("rating %r is not a number, ignoring it", value)
+            return None
+        if num != num:  # nan
+            return None
+        snapped = round(min(1.0, max(0.0, num)), 1)
+        if abs(snapped - num) > 1e-9:
+            log.info("rating %s snapped to %s", value, snapped)
+        return snapped
+
+    @field_validator("rating_reasoning", mode="before")
+    @classmethod
+    def _strip_rating_reasoning(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip() or None
+        return None
 
     @field_validator("question", mode="before")
     @classmethod
@@ -363,6 +396,11 @@ def coach_text(raw: str) -> str:
         )
     if "urls is only for" in low or "url is only for" in low:
         return 'urls is only used with tool:"website" or tool:"ai".'
+    if "first reply" in low and "rating" in low:
+        return (
+            "your first reply for a coin needs rating_reasoning and rating "
+            "(0.0 to 1.0) as the last two fields."
+        )
     if "set action, tool" in low or "action, tool, or both" in low:
         return "set action, tool, or both. reasoning is required."
     if "profit" in low or "loss" in low:
@@ -391,6 +429,16 @@ def require_post_vamp_reasoning(decision: ThinkDecision, *, after_vamp: bool) ->
         raise DecisionInvalid(
             "after a vamp alert every reply needs reasoning: "
             "why you sell, hold, reject, or keep this focus"
+        )
+
+
+def require_first_rating(decision: ThinkDecision, *, first_turn: bool) -> None:
+    """first reply for a coin has to carry a rating and the why behind it."""
+    if not first_turn:
+        return
+    if decision.rating is None or not decision.rating_reasoning:
+        raise DecisionInvalid(
+            "rating and rating_reasoning are required on your first reply for a coin"
         )
 
 
