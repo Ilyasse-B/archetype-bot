@@ -157,6 +157,9 @@ ENV/
 env.bak/
 venv.bak/
 
+# local cloud model list. copy config/cloud_models.example.yaml
+config/cloud_models.yaml
+
 # Archetype local data / sqlite
 data/
 transcripts/

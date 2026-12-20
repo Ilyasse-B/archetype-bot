@@ -299,6 +299,7 @@ def status_cmd(
         ("version", data.get("version")),
         ("phase", data.get("phase")),
         ("agent_state", data.get("agent_state")),
+        ("llm_mode", data.get("llm_mode") or "local"),
         ("listen", f"{data.get('host')}:{data.get('port')}"),
         ("pumpportal_configured", str(data.get("pumpportal_configured"))),
         ("pumpportal_connected", str(data.get("pumpportal_connected"))),

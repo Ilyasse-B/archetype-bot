@@ -6,6 +6,7 @@ phase 1: init dbs, pidfile, serve control api, clean shutdown on SIGINT/SIGTERM.
 
 from __future__ import annotations
 
+import argparse
 import logging
 import signal
 import sys
@@ -29,8 +30,21 @@ logging.basicConfig(
 log = logging.getLogger("archetype.daemon")
 
 
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """daemon flags. cloud is off unless --llm cloud is passed."""
+    parser = argparse.ArgumentParser(description="Archetype daemon")
+    parser.add_argument(
+        "--llm",
+        choices=("local", "cloud"),
+        default="local",
+        help="local ollama (default) or cloud",
+    )
+    return parser.parse_args(argv)
+
+
 def main() -> None:
     """boot databases then run uvicorn on localhost with clean teardown."""
+    args = _parse_args()
     settings = get_settings()
     active = settings.resolved_active_context_db()
     ledger = settings.resolved_trading_ledger_db()
@@ -53,7 +67,8 @@ def main() -> None:
     log.info("active_context -> %s", active)
     log.info("trading_ledger -> %s", ledger)
 
-    app = create_app(settings)
+    app = create_app(settings, llm_mode=args.llm)
+    log.info("llm mode for the next agent start: %s", args.llm)
     config = uvicorn.Config(
         app,
         host=settings.host,
@@ -63,6 +78,12 @@ def main() -> None:
         timeout_graceful_shutdown=5,
     )
     server = uvicorn.Server(config)
+
+    def _stop_daemon(reason: str) -> None:
+        log.warning("cloud stop: %s", reason)
+        server.should_exit = True
+
+    app.state.stop_daemon = _stop_daemon
 
     def _shutdown(signum: int, _frame: object) -> None:
         # uvicorn picks this up and closes the listening socket

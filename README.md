@@ -6,7 +6,7 @@ Local Solana memecoin agent. One coin at a time, paper fills only.
 
 The project is in progress.
 
-**Already built:** a LangGraph agent loop on local Ollama `llama3.2:3b` (buy, reject, wait, hold, revise TP/SL, sell, thesis), migration ingest, deterministic filters (including Birdeye global-fees on every venue), paper trading across the supported AMMs, live peek / market-cap move since last peek, safety and Dexscreener checks, tracked wallets (KOL holder tool), OTC desks lookups, and a separate localhost demo viewer around the daemon.
+**Already built:** a LangGraph agent loop on local Ollama `llama3.2:3b` (buy, reject, wait, hold, revise TP/SL, sell, thesis), an optional cloud mode of choice, migration ingest, deterministic filters (including Birdeye global-fees on every venue), paper trading across the supported AMMs, live peek / market-cap move since last peek, safety and Dexscreener checks, tracked wallets (KOL holder tool), OTC desks lookups, and a separate localhost demo viewer around the daemon.
 
 **Still to do:** finish the remaining agent tools (callable X; backlog peek skipped; vamp / website / X card / AI question tool are in), then refine the daemon and agent so they can run reliably for longer stretches.
 
@@ -18,7 +18,7 @@ The project is in progress.
 
 New Solana coins show up when they migrate. Pump grads come through PumpPortal; LaunchLab and Meteora DBC grads come through Helius parsed streams. Both land in a daemon that stays running.
 
-The daemon looks the coin up on the chain through Helius and runs a fixed set of checks. Coins that fail are dropped. Coins that pass are handed to a local Ollama agent, along with the basic details of the coin (amm, launchpad, quote pairing when non-SOL, and OTC basket when listed).
+The daemon looks the coin up on the chain through Helius and runs a fixed set of checks. Coins that fail are dropped. Coins that pass are handed to the agent, along with the basic details of the coin (amm, launchpad, quote pairing when non-SOL, and OTC basket when listed). By default that agent runs on local Ollama. Cloud mode uses the same loop and the same tools, with the thinking done by a cloud model of choice.
 
 The agent also has a catalogue of tools it can call when it wants to know more. That catalogue is still being built. With what it has, the agent can buy the coin or reject it.
 
@@ -35,7 +35,37 @@ uv sync
 cp .env.example .env
 ```
 
-Fill `ARCHETYPE_HELIUS_API_KEY`, `ARCHETYPE_SOLANA_TRACKER_API_KEY`, and `ARCHETYPE_BIRDEYE_API_KEY` in `.env`. For the website tool also set `ARCHETYPE_URL_SCANS_API_KEY` and `ARCHETYPE_FIRECRAWL_API_KEY`. For the AI question tool set `ARCHETYPE_GROQ_API_KEY` (Groq). `ARCHETYPE_GEMINI_API_KEY` is optional and unused in v1.
+Fill `ARCHETYPE_HELIUS_API_KEY`, `ARCHETYPE_SOLANA_TRACKER_API_KEY`, and `ARCHETYPE_BIRDEYE_API_KEY` in `.env`. For the website tool also set `ARCHETYPE_URL_SCANS_API_KEY` and `ARCHETYPE_FIRECRAWL_API_KEY`. For the AI question tool set `ARCHETYPE_GROQ_API_KEY` (Groq). `ARCHETYPE_GEMINI_API_KEY` is optional and unused in v1. Cloud mode also needs `ARCHETYPE_CLOUD_API_KEY`, plus a local model list (see below).
+
+## Local and cloud
+
+The agent can think in either of two modes. The tools, the prompts, and the paper trades stay the same.
+
+**Local** is the default. The model runs on your machine through Ollama (`llama3.2:3b`), or a model of your choice. Start Ollama before the agent loop.
+
+**Cloud** sends each think to an OpenAI-compatible chat API that you configure. The model does not have to run on this machine. It does not get web search or any tool the local agent does not already have. It only sees the prompt and whatever the existing tools return. Thinking is turned off for speed.
+
+To set up your own cloud models:
+
+1. Copy `config/cloud_models.example.yaml` to `config/cloud_models.yaml`. That local file is gitignored.
+2. Put your provider's chat base URL and model ids in `config/cloud_models.yaml`. Models are tried in the order listed.
+3. Put the API key in `.env` as `ARCHETYPE_CLOUD_API_KEY`.
+4. Optional timeouts and logging flags are in `config/default.yaml`.
+
+The example file shows the fields. The agent expects `POST {base_url}/chat/completions`.
+
+Cloud mode is off unless you ask for it when starting:
+
+```bash
+uv run python -m archetype.daemon --llm cloud
+curl -fsS -X POST "http://127.0.0.1:8765/agent/loop/start?llm=cloud"
+```
+
+Without `--llm cloud` and without `llm=cloud`, the daemon and the agent stay on local Ollama. You can also pass `llm=cloud` on the loop start even if the daemon itself was started without the flag.
+
+If a cloud call still fails after the retries, the coin is logged as a system skip. The agent is not asked to write a reject thesis, because the model could not be reached. If every cloud model is unavailable, the agent stops taking new decisions. The daemon stays up until any open paper position is closed by take-profit or stop-loss, then the daemon stops and logs that the cloud models are unreachable. It does not switch back to the local model on its own.
+
+Cloud calls are logged under `data/llm_calls/`.
 
 ## Run
 

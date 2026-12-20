@@ -24,6 +24,7 @@ from langgraph.runtime import Runtime
 from archetype.execution.wallet import get_position
 from archetype.llm.choices import decision_format, decision_from_message
 from archetype.llm.client import exc_text
+from archetype.llm.cloud_errors import CloudUnavailable
 from archetype.llm.coin_prompt import assemble_trader_prompt, render_coin_block
 from archetype.llm.decision import (
     DecisionInvalid,
@@ -145,6 +146,8 @@ class LoopDeps:
     ai_cooldown: int = 0
     # bare wait/hold pacing override (seconds); AgentLoop reads then clears
     next_delay_sec: float | None = None
+    # cloud quota gone or the key failed. no new model calls.
+    cloud_halt: bool = False
 
 
 # after an ai call, the agent has to run this many other tools before ai is back
@@ -392,6 +395,51 @@ def load_thesis_prompt() -> str:
 def load_reject_thesis_prompt() -> str:
     """close-out after a reject. no trade happened."""
     return REJECT_THESIS_PATH.read_text(encoding="utf-8").strip()
+
+
+async def _system_skip(
+    deps: LoopDeps,
+    state: LoopState,
+    mint: str,
+    reason: str,
+    *,
+    steps: int | None = None,
+) -> LoopState:
+    """
+    drop the coin because the model could not be called.
+
+    writes a system row, not an agent reject, and closes without a thesis.
+    """
+    log.info("SYSTEM SKIP %s — %s", mint, reason)
+    rated_rating = state.get("rating")
+    try:
+        await deps.tools.call(
+            "reject",
+            mint=mint,
+            reasoning=reason,
+            rating=rated_rating,
+            rating_reasoning=None,
+            decision="system",
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.info("SYSTEM SKIP not stored %s %s", mint, exc_text(exc))
+    deps.memory.append_event(
+        mint,
+        "decision",
+        {
+            "action": "system_reject",
+            "reasoning": reason,
+            "narrative": None,
+            "narrative_updated": False,
+        },
+    )
+    _emit(deps, "error", mint=mint, error=reason)
+    return {
+        "steps": int(steps if steps is not None else state.get("steps") or 0),
+        "last_action": "system_reject",
+        "last_error": reason,
+        "route": "close",
+    }
 
 
 def _queue_reject(deps: LoopDeps, mint: str, steps: int, reason: str) -> LoopState:
@@ -791,11 +839,23 @@ async def _ingress(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
     mint = (state.get("mint") or "").strip()
     if phase == "locked" and mint:
         if _is_open(runtime.context, mint):
+            # cloud is down. leave the bag to tp/sl, do not ask the model.
+            if runtime.context.cloud_halt:
+                return {"route": "stop"}
             return {"route": "think"}
         log.info("FLAT %s — position gone, writing thesis", mint)
         return {"route": "close"}
     if phase == "searching" and mint:
+        if runtime.context.cloud_halt:
+            return await _system_skip(
+                runtime.context,
+                state,
+                mint,
+                "system reject: could not call the llm",
+            )
         return {"route": "think"}
+    if runtime.context.cloud_halt:
+        return {"route": "stop"}
     return {"route": "pop"}
 
 
@@ -1045,6 +1105,8 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
     first_turn = state.get("rating") is None
     try:
         chat = deps.chat
+        if hasattr(chat, "mint"):
+            chat.mint = mint
         if hasattr(chat, "bind"):
             chat = chat.bind(
                 format=decision_format(
@@ -1087,6 +1149,25 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
                 raise DecisionInvalid(str(exc)) from exc
         require_post_vamp_reasoning(decision, after_vamp=after_vamp)
         require_first_rating(decision, first_turn=first_turn)
+    except CloudUnavailable as exc:
+        raw = exc_text(exc)
+        _save_think(deps, mint, messages, reply or None, error=raw)
+        log.info("CLOUD UNAVAILABLE %s %s", mint, raw)
+        if exc.exhausted or exc.fatal:
+            deps.cloud_halt = True
+        if phase == "locked":
+            # bag stays open. tp/sl still runs. no reject, no thesis.
+            return _with_peek(
+                {"last_error": raw, "route": "stop", **seen},
+                peek_state,
+            )
+        return await _system_skip(
+            deps,
+            state,
+            mint,
+            "system reject: could not call the llm",
+            steps=steps,
+        )
     except (DecisionInvalid, Exception) as exc:  # noqa: BLE001
         raw = exc_text(exc)
         _save_think(deps, mint, messages, reply or None, error=raw)
@@ -1586,7 +1667,9 @@ async def _close(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
     history = deps.memory.history_for_thesis(mint) if mint else []
     summary = deps.memory.prompt_window(mint).summary if mint else ""
     rid = state.get("round_id")
-    rejected = state.get("last_action") == "reject"
+    rejected = state.get("last_action") in ("reject", "system_reject")
+    # system skip, or the cloud died: do not ask the model for a thesis
+    skip_thesis = state.get("last_action") == "system_reject" or deps.cloud_halt
     if rid is not None and not rejected:
         try:
             deps.memory.save_round_rating(
@@ -1607,14 +1690,20 @@ async def _close(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
     )
     reply = ""
     try:
-        chat = deps.chat
-        if hasattr(chat, "bind"):
-            chat = chat.bind(format="json")
-        msg = await chat.ainvoke(thesis_messages)
-        reply = _message_text(msg)
-        thesis = _parse_thesis(reply) or summary
-        if mint:
-            deps.memory.add_turn(mint, render_thesis(thesis_messages, reply))
+        if skip_thesis:
+            thesis = ""
+            log.info("THESIS SKIPPED %s — llm was not called", mint)
+        else:
+            chat = deps.chat
+            if hasattr(chat, "mint"):
+                chat.mint = mint
+            if hasattr(chat, "bind"):
+                chat = chat.bind(format="json")
+            msg = await chat.ainvoke(thesis_messages)
+            reply = _message_text(msg)
+            thesis = _parse_thesis(reply) or summary
+            if mint:
+                deps.memory.add_turn(mint, render_thesis(thesis_messages, reply))
     except Exception as exc:  # noqa: BLE001
         err = exc_text(exc)
         log.info("THESIS FAIL %s %s", mint, err)

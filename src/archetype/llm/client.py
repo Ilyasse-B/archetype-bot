@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import os
 
+from typing import Any
+
 from langchain_core.rate_limiters import InMemoryRateLimiter
 from langchain_ollama import ChatOllama
 
@@ -44,7 +46,21 @@ def ollama_num_thread(settings: Settings) -> int:
     return max(2, logical - 1)
 
 
-def make_chat(settings: Settings) -> ChatOllama:
+def make_chat(settings: Settings, *, mode: str | None = None) -> Any:
+    """
+    chat model for the agent.
+
+    local (the default) is ollama. cloud is only used when the start path asks for it.
+    """
+    use = (mode or getattr(settings, "llm_mode", "local") or "local").strip().lower()
+    if use == "cloud":
+        from archetype.llm.cloud import CloudChat
+
+        return CloudChat.from_settings(settings)
+    return _make_ollama(settings)
+
+
+def _make_ollama(settings: Settings) -> ChatOllama:
     """chat model pointed at the local ollama daemon."""
     timeout = settings.ollama_timeout_sec
     return ChatOllama(

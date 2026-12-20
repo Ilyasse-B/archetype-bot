@@ -74,6 +74,17 @@ class Settings(BaseSettings):
     # lock loop task — off so the human trade stream keeps the backlog
     agent_loop_enabled: bool = False
 
+    # local = ollama (default). cloud is only selected by the start parameter.
+    llm_mode: str = "local"
+    # optional override. normally the catalog file holds the base url.
+    cloud_base_url: str = ""
+    # empty = config/cloud_models.yaml
+    cloud_catalog_path: str = ""
+    cloud_request_timeout_sec: float = 60.0
+    cloud_log_calls: bool = True
+    # filled from ARCHETYPE_CLOUD_API_KEY. never log this.
+    cloud_api_key: str = ""
+
     # wave B migration feeds (helius parsed streams → launchlab / meteora)
     ingest_launchlab: bool = True
     ingest_meteora_dbc: bool = True
@@ -156,6 +167,11 @@ def get_settings() -> Settings:
         "ollama_timeout_sec",
         "ollama_num_thread",
         "agent_loop_enabled",
+        "llm_mode",
+        "cloud_base_url",
+        "cloud_catalog_path",
+        "cloud_request_timeout_sec",
+        "cloud_log_calls",
         "ingest_launchlab",
         "ingest_meteora_dbc",
         "filter_floor_ratio",

@@ -328,12 +328,20 @@ def create_agent_router() -> APIRouter:
         return loop.status()
 
     @router.post("/loop/start")
-    async def agent_loop_start(request: Request) -> dict[str, Any]:
-        """start the background lock loop. needs ollama already up."""
+    async def agent_loop_start(
+        request: Request,
+        llm: str | None = Query(
+            None,
+            description="local (default) or cloud",
+        ),
+    ) -> dict[str, Any]:
+        """start the background lock loop. cloud only when llm=cloud."""
         loop = getattr(request.app.state, "agent_loop", None)
         if loop is None:
             raise HTTPException(status_code=503, detail="agent loop not ready")
-        return await loop.start()
+        # daemon --llm cloud sets this. the query param wins when both are set.
+        chosen = llm or getattr(request.app.state, "llm_mode", None) or "local"
+        return await loop.start(llm=chosen)
 
     @router.post("/loop/stop")
     async def agent_loop_stop(request: Request) -> dict[str, Any]:

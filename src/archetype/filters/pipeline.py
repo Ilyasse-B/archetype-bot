@@ -412,7 +412,7 @@ def run_onchain_filters(
         if not curve_ok:
             return _done(result, ledger_path, finalize=finalize)
 
-    # --- all venues: birdeye global fees (same 2 SOL floor) ---
+    # --- all venues: birdeye global fees (same 1 SOL floor) ---
     if not _check_global_fees(event.mint, result, thresholds):
         return _done(result, ledger_path, finalize=finalize)
 

@@ -283,6 +283,7 @@ class AgentToolkit:
             reasoning: str = "",
             rating: float | None = None,
             rating_reasoning: str | None = None,
+            decision: str = "reject",
         ) -> dict[str, Any]:
             denied = kit._need("free")
             if denied:
@@ -298,6 +299,7 @@ class AgentToolkit:
                 reasoning=text,
                 rating=rating,
                 rating_reasoning=rating_reasoning,
+                decision=decision or "reject",
             )
 
         return {

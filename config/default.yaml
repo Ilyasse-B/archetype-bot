@@ -24,6 +24,13 @@ ai_model_fallback: "openai/gpt-oss-120b"
 # start ollama first, then POST /agent/loop/start (or set this true and restart).
 agent_loop_enabled: false
 
+# local ollama unless the daemon or loop start asks for cloud.
+# cloud models and base url live in config/cloud_models.yaml (copy the example).
+# cloud key is ARCHETYPE_CLOUD_API_KEY in .env.
+llm_mode: local
+cloud_request_timeout_sec: 60
+cloud_log_calls: true
+
 # wave B — helius parsed streams for launchlab + meteora dbc graduations
 ingest_launchlab: true
 ingest_meteora_dbc: true

@@ -67,7 +67,7 @@ class FilterThresholds:
     # migration mcap (filter_floor_ratio / buy_floor_ratio in config), not a dollar level.
     min_market_cap_usd: float = 3_000.0
     # hard floor — birdeye global_fees_paid must clear this or we reject
-    min_global_fees_sol: float = 2.0
+    min_global_fees_sol: float = 1.0
     # cleared the hard floor but still under this → PASS + fees_check_needed
     fees_warn_below_sol: float = 2.25
     min_pool_sol: float = 0.5  # sanity floor on quote vault at migrate

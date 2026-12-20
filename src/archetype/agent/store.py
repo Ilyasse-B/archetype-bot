@@ -67,7 +67,7 @@ def record_reject(
     rating: float | None = None,
     rating_reasoning: str | None = None,
 ) -> int:
-    """append to agent_rejects; returns row id."""
+    """append to agent_rejects; returns row id. decision is reject, or system when the llm was unreachable."""
     ensure_agent_tables(ledger_path)
     with sqlite3.connect(ledger_path) as conn:
         cur = conn.execute(

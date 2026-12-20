@@ -18,7 +18,9 @@ import httpx
 from archetype.config import Settings
 from archetype.filters.helius import HeliusRpc
 from archetype.llm.binder import AgentToolkit
+from archetype.execution.wallet import list_positions
 from archetype.llm.client import OLLAMA_NUM_CTX, exc_text, make_chat, ollama_num_thread
+from archetype.llm.cloud_errors import CloudUnavailable
 from archetype.llm.feed import AgentFeed
 from archetype.llm.graph import (
     LockLoop,
@@ -77,6 +79,13 @@ class AgentLoop:
             "mint": None,
             "coin": None,
         }
+        # local unless start() is asked for cloud
+        self.llm_mode = "local"
+        # set when cloud quota is gone and we are waiting for open bags to close
+        self.draining = False
+        self.drain_reason = ""
+        # daemon watches this and then exits
+        self.daemon_stop_reason = ""
 
     @property
     def running(self) -> bool:
@@ -95,17 +104,45 @@ class AgentLoop:
             "steps": self.state.get("steps") or 0,
             "last_tick_sec": self.last_tick_sec,
             "ticks": self.ticks,
+            "llm_mode": self.llm_mode,
+            "draining": self.draining,
+            "drain_reason": self.drain_reason or None,
+            "cloud": self._cloud_status(),
         }
 
-    async def start(self) -> dict[str, Any]:
-        """spawn the task if it isn't already running."""
+    def _cloud_status(self) -> dict[str, Any] | None:
+        """pool snapshot when the chat is a cloud chat."""
+        chat = getattr(getattr(self._lock, "deps", None), "chat", None)
+        pool = getattr(chat, "pool", None)
+        if pool is None:
+            return None
+        return pool.snapshot()
+
+    async def start(self, llm: str | None = None) -> dict[str, Any]:
+        """spawn the task if it isn't already running. llm=cloud selects the cloud model."""
         if self.running:
             return self.status()
+        mode = (llm or "local").strip().lower()
+        if mode not in ("local", "cloud"):
+            return {"ok": False, "error": "llm must be local or cloud", **self.status()}
+        if mode != self.llm_mode:
+            self._lock = None
+        self.llm_mode = mode
+        self.draining = False
+        self.drain_reason = ""
+        self.daemon_stop_reason = ""
         self._stop = asyncio.Event()
         if self._lock is None:
-            self._lock = self._build_lock()
+            try:
+                self._lock = self._build_lock()
+            except CloudUnavailable as exc:
+                log.error("agent loop not started: %s", exc)
+                return {"ok": False, "error": str(exc), **self.status()}
         self._task = asyncio.create_task(self._run(), name="agent-loop")
-        log.info("agent loop started (ollama %s)", self.settings.ollama_model)
+        if self.llm_mode == "cloud":
+            log.info("agent loop started (cloud)")
+        else:
+            log.info("agent loop started (ollama %s)", self.settings.ollama_model)
         log.info(
             "agent loop is the backlog consumer — "
             "don't also run migrations --trade"
@@ -143,7 +180,7 @@ class AgentLoop:
 
         return LockLoop(
             LoopDeps(
-                chat=make_chat(self.settings),
+                chat=make_chat(self.settings, mode=self.llm_mode),
                 tools=tools,
                 memory=memory,
                 prompt=load_system_prompt(self.settings),
@@ -357,9 +394,15 @@ class AgentLoop:
         assert self._lock is not None
         hit_task = asyncio.create_task(self._watch_hits(), name="agent-hits")
         try:
-            if self._warm_model:
+            if self._warm_model and self.llm_mode != "cloud":
                 await self._warm_ollama()
             while not self._stop.is_set():
+                if self.draining:
+                    await self._drain_cloud()
+                    if self.daemon_stop_reason:
+                        return
+                    await self._sleep(self.idle_sec)
+                    continue
                 phase_before = self.state.get("phase") or "idle"
                 t0 = time.perf_counter()
                 try:
@@ -374,6 +417,7 @@ class AgentLoop:
                     continue
                 self.ticks += 1
                 self.last_tick_sec = time.perf_counter() - t0
+                self._note_cloud_halt()
                 phase = self.state.get("phase") or "idle"
                 # empty backlog never called the model — keep that log quiet
                 if phase != "idle" or phase_before != "idle" or self.state.get("last_action"):
@@ -400,6 +444,46 @@ class AgentLoop:
                 await hit_task
             except asyncio.CancelledError:
                 pass
+
+    def _note_cloud_halt(self) -> None:
+        """if the cloud pool is done, stop taking new decisions."""
+        if self.llm_mode != "cloud" or self.draining:
+            return
+        deps = getattr(self._lock, "deps", None) if self._lock else None
+        chat = getattr(deps, "chat", None) if deps is not None else None
+        pool = getattr(chat, "pool", None)
+        halted = bool(getattr(deps, "cloud_halt", False)) or bool(
+            getattr(pool, "halted", False)
+        )
+        exhausted = bool(pool is not None and pool.all_exhausted())
+        if not halted and not exhausted:
+            return
+        self.draining = True
+        self.drain_reason = (
+            getattr(pool, "halt_reason", "") or "cloud free quota exhausted"
+        )
+        if deps is not None:
+            deps.cloud_halt = True
+        log.warning("cloud decisions stopped: %s", self.drain_reason)
+
+    async def _drain_cloud(self) -> None:
+        """
+        keep the daemon up while a paper position is open.
+
+        tp/sl still closes the bag. once flat, ask the daemon to stop.
+        """
+        ledger = self.settings.resolved_trading_ledger_db()
+        try:
+            open_bags = await asyncio.to_thread(list_positions, ledger)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("could not read open positions: %s", exc_text(exc))
+            return
+        if open_bags:
+            return
+        reason = self.drain_reason or "cloud free quota exhausted"
+        self.daemon_stop_reason = reason
+        log.warning("cloud stop: %s — no open positions, daemon will exit", reason)
+        self.feed.push("cloud_stop", reason=reason)
 
     async def _sleep(self, sec: float) -> None:
         try:

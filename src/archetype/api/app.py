@@ -42,6 +42,20 @@ from archetype.llm.runner import AgentLoop
 log = logging.getLogger("archetype.app")
 
 
+async def _watch_daemon_stop(app: FastAPI) -> None:
+    """when cloud quota is done and bags are flat, ask the daemon to exit."""
+    while True:
+        loop = getattr(app.state, "agent_loop", None)
+        reason = getattr(loop, "daemon_stop_reason", "") if loop is not None else ""
+        if reason:
+            log.warning("stopping daemon: %s", reason)
+            cb = getattr(app.state, "stop_daemon", None)
+            if callable(cb):
+                cb(reason)
+            return
+        await asyncio.sleep(1.0)
+
+
 class StatusResponse(BaseModel):
     ok: bool
     version: str
@@ -64,6 +78,7 @@ class StatusResponse(BaseModel):
     migrations_rejected: int
     backlog_pending: int = 0
     pumpportal_last_error: str | None = None
+    llm_mode: str = "local"
 
 
 class MigrationsResponse(BaseModel):
@@ -86,8 +101,15 @@ class BacklogResponse(BaseModel):
     items: list[BacklogItemResponse] = Field(default_factory=list)
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    *,
+    llm_mode: str = "local",
+) -> FastAPI:
     settings = settings or get_settings()
+    start_mode = (llm_mode or "local").strip().lower()
+    if start_mode not in ("local", "cloud"):
+        start_mode = "local"
     hub = LiveHub()
     # filled in lifespan so the filter hook can see the running AgentLoop
     runtime: dict[str, Any] = {"agent_loop": None}
@@ -194,9 +216,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await tpsl.start()
         await feed.start()
         await helius_feed.start()
+        app.state.llm_mode = start_mode
         if settings.agent_loop_enabled:
-            await agent_loop.start()
+            await agent_loop.start(llm=start_mode)
+        stop_watch = asyncio.create_task(
+            _watch_daemon_stop(app), name="cloud-daemon-stop"
+        )
         yield
+        stop_watch.cancel()
+        try:
+            await stop_watch
+        except asyncio.CancelledError:
+            pass
         await agent_loop.stop()
         await helius_feed.stop()
         await feed.stop()
@@ -211,6 +242,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.helius_migration_feed = helius_feed
     app.state.helius_rpc = rpc
     app.state.live = hub
+    app.state.llm_mode = start_mode
+    app.state.stop_daemon = None
 
     @app.get("/live")
     async def live(
@@ -302,6 +335,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             migrations_passed=int(feed_status.get("filtered_pass_count") or 0),
             migrations_rejected=int(feed_status.get("filtered_reject_count") or 0),
             backlog_pending=pending_count(ledger_p),
+            llm_mode=str(
+                loop_status.get("llm_mode")
+                or getattr(app.state, "llm_mode", "local")
+                or "local"
+            ),
             pumpportal_last_error=(
                 str(feed_status["last_error"]) if feed_status.get("last_error") else None
             ),

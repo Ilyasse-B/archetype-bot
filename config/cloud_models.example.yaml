@@ -1,0 +1,21 @@
+# copy this file to config/cloud_models.yaml and fill in your own provider.
+# cloud_models.yaml is gitignored. this example is the public skeleton.
+#
+# the agent calls an openai-compatible chat endpoint:
+#   POST {base_url}/chat/completions
+# with a bearer token from ARCHETYPE_CLOUD_API_KEY in .env.
+#
+# rotation is used one model at a time, in the order listed.
+# schema: json_schema if the provider enforces a json schema, otherwise json_object.
+# thinking: off is what the agent sends. use only if the model rejects thinking off.
+
+provider: openai_compatible
+base_url: "https://api.example.com/v1"
+
+rotation:
+  - id: your-model-id
+    schema: json_schema
+    thinking: "off"
+  - id: your-backup-model-id
+    schema: json_schema
+    thinking: "off"
