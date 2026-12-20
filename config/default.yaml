@@ -39,7 +39,7 @@ ingest_meteora_dbc: true
 # under filter_floor_ratio * M when the coin is popped, it is dropped before the agent sees it.
 filter_floor_ratio: 0.50
 # under this the agent can still watch and wait, but a buy is refused.
-buy_floor_ratio: 0.75
+buy_floor_ratio: 0.65
 # buy size steps up at these ratios. 3 / 5 / 10 sol for every quote token.
 buy_mid_ratio: 1.20
 buy_large_ratio: 1.75

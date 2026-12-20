@@ -94,7 +94,7 @@ class Settings(BaseSettings):
     # live mcap under filter_floor_ratio * M when the coin is popped = dropped before the agent.
     filter_floor_ratio: float = 0.50
     # the agent can watch a coin under this but cannot buy it.
-    buy_floor_ratio: float = 0.75
+    buy_floor_ratio: float = 0.65
     buy_mid_ratio: float = 1.20
     buy_large_ratio: float = 1.75
     buy_sol_small: float = 3.0
