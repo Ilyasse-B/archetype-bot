@@ -141,6 +141,28 @@ LIVE_BUY_NOTE = (
 )
 
 
+def _floor_compare(
+    mcap_usd: Any,
+    coin: dict[str, Any] | None,
+    settings: Any,
+    sol_usd: Any,
+    *,
+    under: bool,
+) -> str:
+    """one short result the model can read. no arithmetic left for it to do."""
+    lv = usd_levels(coin, settings, sol_usd)
+    side = "under" if under else "above"
+    if isinstance(mcap_usd, (int, float)) and lv is not None:
+        return (
+            f"this look's market cap ${float(mcap_usd):,.0f} is {side} "
+            f"the buy floor of ${lv['buy_floor']:,.0f}"
+        )
+    if lv is not None:
+        return f"this look's market cap is {side} the buy floor of ${lv['buy_floor']:,.0f}"
+    floor = f"{float(settings.buy_floor_ratio) * 100:.0f}% of its migration market cap"
+    return f"this look's market cap is {side} the buy floor ({floor})"
+
+
 def size_line(
     ratio: float | None,
     mcap_usd: Any,
@@ -152,13 +174,12 @@ def size_line(
     if ratio is None:
         return None
     if ratio < float(settings.buy_floor_ratio):
-        lv = usd_levels(coin, settings, sol_usd)
-        floor = f"${lv['buy_floor']:,.0f}" if lv else "the floor"
         return (
             "required_buy_sol: none — a buy would be refused on this look. "
-            f"market cap is under the buy floor of {floor}"
+            + _floor_compare(mcap_usd, coin, settings, sol_usd, under=True)
         )
     return (
         f"required_buy_sol: {settings.buy_sol_for_ratio(ratio):g} — "
-        "a buy can go through on this look, at this SOL size"
+        "a buy can go through on this look, at this SOL size. "
+        + _floor_compare(mcap_usd, coin, settings, sol_usd, under=False)
     )

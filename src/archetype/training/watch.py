@@ -70,6 +70,7 @@ class OpenWatch:
     deadline_at: float
     entry_mcap_usd: float | None
     peak_mcap_usd: float | None
+    trough_mcap_usd: float | None
     end_mcap_usd: float | None
     migration_price_sol: float | None
     floor_price_sol: float | None
@@ -398,6 +399,8 @@ class WatchSupervisor:
                 deadline_at=float(row.get("deadline_at") or now),
                 entry_mcap_usd=_num(row.get("entry_mcap_usd")),
                 peak_mcap_usd=_num(row.get("peak_mcap_usd")),
+                trough_mcap_usd=_num(row.get("trough_mcap_usd"))
+                or _num(row.get("entry_mcap_usd")),
                 end_mcap_usd=_num(row.get("end_mcap_usd")),
                 migration_price_sol=_num(row.get("migration_price_sol")),
                 floor_price_sol=_num(row.get("floor_price_sol")),
@@ -421,6 +424,8 @@ class WatchSupervisor:
         floor = (self.floor_ratio * migration) if migration else None
         entry = _num(spec.get("entry_mcap_usd"))
         peak = _num(spec.get("peak_mcap_usd")) or entry
+        # trough starts at entry, or lower if the bag already saw a drawdown
+        trough = _num(spec.get("trough_mcap_usd")) or entry
         row = {
             "session_id": session_id,
             "mint": mint,
@@ -434,6 +439,8 @@ class WatchSupervisor:
             "entry_mcap_usd": entry,
             "peak_mcap_usd": peak,
             "peak_profit_pct": _profit(peak, entry),
+            "trough_mcap_usd": trough,
+            "trough_profit_pct": _profit(trough, entry),
             "end_mcap_usd": entry,
             "price_source": "live",
             "status": "open",
@@ -452,6 +459,7 @@ class WatchSupervisor:
             deadline_at=now + self.watch_sec,
             entry_mcap_usd=entry,
             peak_mcap_usd=peak,
+            trough_mcap_usd=trough,
             end_mcap_usd=entry,
             migration_price_sol=migration,
             floor_price_sol=floor,
@@ -479,6 +487,8 @@ class WatchSupervisor:
                 watch.end_mcap_usd = float(fdv_usd)
                 if watch.peak_mcap_usd is None or float(fdv_usd) > watch.peak_mcap_usd:
                     watch.peak_mcap_usd = float(fdv_usd)
+                if watch.trough_mcap_usd is None or float(fdv_usd) < watch.trough_mcap_usd:
+                    watch.trough_mcap_usd = float(fdv_usd)
             if isinstance(price_sol, (int, float)) and price_sol > 0:
                 watch.last_price_sol = float(price_sol)
             self._persist_peak(watch)
@@ -577,12 +587,15 @@ class WatchSupervisor:
         return watch.last_price_sol <= watch.floor_price_sol
 
     def _persist_peak(self, watch: OpenWatch) -> None:
+        # keeps the live high and low on the row while the watch is still open
         try:
             update_watch(
                 self.ledger_path,
                 watch.id,
                 peak_mcap_usd=watch.peak_mcap_usd,
                 peak_profit_pct=_profit(watch.peak_mcap_usd, watch.entry_mcap_usd),
+                trough_mcap_usd=watch.trough_mcap_usd,
+                trough_profit_pct=_profit(watch.trough_mcap_usd, watch.entry_mcap_usd),
                 end_mcap_usd=watch.end_mcap_usd,
             )
         except Exception:  # noqa: BLE001
@@ -596,6 +609,7 @@ class WatchSupervisor:
             return
         ended = time.time()
         profit = _profit(watch.peak_mcap_usd, watch.entry_mcap_usd)
+        trough_pct = _profit(watch.trough_mcap_usd, watch.entry_mcap_usd)
         try:
             update_watch(
                 self.ledger_path,
@@ -603,6 +617,8 @@ class WatchSupervisor:
                 ended_at=ended,
                 peak_mcap_usd=watch.peak_mcap_usd,
                 peak_profit_pct=profit,
+                trough_mcap_usd=watch.trough_mcap_usd,
+                trough_profit_pct=trough_pct,
                 end_mcap_usd=watch.end_mcap_usd,
                 end_reason=reason,
                 status="done",
@@ -619,6 +635,8 @@ class WatchSupervisor:
             "entry_mcap_usd": watch.entry_mcap_usd,
             "peak_mcap_usd": watch.peak_mcap_usd,
             "peak_profit_pct": profit,
+            "trough_mcap_usd": watch.trough_mcap_usd,
+            "trough_profit_pct": trough_pct,
             "end_mcap_usd": watch.end_mcap_usd,
             "end_reason": reason,
             "price_source": "live",
@@ -643,8 +661,8 @@ def _num(val: Any) -> float | None:
     return float(val)
 
 
-def _profit(peak: float | None, entry: float | None) -> float | None:
-    """move from the entry mark to the peak, in percent."""
-    if peak is None or entry is None or entry <= 0:
+def _profit(level: float | None, entry: float | None) -> float | None:
+    """move from the entry mark to a high or low, in percent. troughs come out negative."""
+    if level is None or entry is None or entry <= 0:
         return None
-    return (peak / entry - 1.0) * 100.0
+    return (level / entry - 1.0) * 100.0

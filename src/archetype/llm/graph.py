@@ -705,14 +705,20 @@ async def _write_cloud_session(
         reject_id = row.get("id")
         entry = row.get("mcap_usd") or state.get("last_peek_mcap")
         peak = entry
+        trough = entry
     else:
         facts = deps.memory.round_row(int(rid)) if rid is not None else {}
         facts = facts or {}
         entry = facts.get("entry_fdv_usd")
         peak = entry
+        trough = entry
+        # seed from the in-trade high / low so the watch continues that path
         gain = facts.get("peak_gain_pct")
+        draw = facts.get("max_drawdown_pct")
         if isinstance(entry, (int, float)) and isinstance(gain, (int, float)):
             peak = float(entry) * (1.0 + float(gain) / 100.0)
+        if isinstance(entry, (int, float)) and isinstance(draw, (int, float)):
+            trough = float(entry) * (1.0 + float(draw) / 100.0)
     coin = state.get("coin") if isinstance(state.get("coin"), dict) else {}
     try:
         await deps.watches.begin(
@@ -724,6 +730,7 @@ async def _write_cloud_session(
                 "reject_id": reject_id,
                 "entry_mcap_usd": entry,
                 "peak_mcap_usd": peak,
+                "trough_mcap_usd": trough,
                 "migration_price_sol": coin.get("migration_price_sol"),
                 "pool": coin.get("pool_address") or coin.get("pool"),
                 "name": coin.get("name"),
