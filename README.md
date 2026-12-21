@@ -8,9 +8,7 @@ The project is in progress.
 
 **Already built:** a LangGraph agent loop on local Ollama `llama3.2:3b` (buy, reject, wait, hold, revise TP/SL, sell, thesis), an optional cloud mode of choice, migration ingest, deterministic filters (including Birdeye global-fees on every venue), paper trading across the supported AMMs, live peek / market-cap move since last peek, safety and Dexscreener checks, tracked wallets (KOL holder tool), OTC desks lookups, and a separate localhost demo viewer around the daemon.
 
-**Still to do:** finish the remaining agent tools (callable X; backlog peek skipped; vamp / website / X card / AI question tool are in), then refine the daemon and agent so they can run reliably for longer stretches.
-
-**After that:** leave the agent running to collect trading data, then train the model on that record (e.g. LoRA) so the weights get better at the job.
+Cloud mode now also records each finished coin for later training. Searching ends after 60 seconds if the agent has not bought or rejected. After a trade, an agent reject, or that timeout, the coin is watched for 15 minutes.
 
 **Venues:** migrations from **PumpSwap**, **Raydium CPMM** (LaunchLab and any launchpad on it — Float, StonkFun, higher.fun, letsbonk, …), and **Meteora DAMM v2** (DBC / Bags, …). Paper fills work on all three AMMs. Fee-floor checks run on all three; bonding-curve deployer checks stay pump-specific. **OTC desks** is not an AMM: after a filter PASS we look up the mint on otcdesks; if it hits, the agent card gets the reward stock basket.
 
@@ -20,13 +18,13 @@ New Solana coins show up when they migrate. Pump grads come through PumpPortal; 
 
 The daemon looks the coin up on the chain through Helius and runs a fixed set of checks. Coins that fail are dropped. Coins that pass are handed to the agent, along with the basic details of the coin (amm, launchpad, quote pairing when non-SOL, and OTC basket when listed). By default that agent runs on local Ollama. Cloud mode uses the same loop and the same tools, with the thinking done by a cloud model of choice.
 
-The agent also has a catalogue of tools it can call when it wants to know more. That catalogue is still being built. With what it has, the agent can buy the coin or reject it.
+The agent also has a catalogue of tools it can call when it wants to know more. With what it has, the agent can buy the coin, reject it, or wait. If it has not bought or rejected within 60 seconds, the program closes the coin and still asks for a short reject thesis.
 
 After a buy, the agent keeps thinking in a loop. It can call tools again, update its view of the coin, and change its take-profit and stop-loss. The daemon watches those levels and closes the trade on its own once one of them is hit.
 
 When the trade is over, the agent writes a short thesis: why it bought, and why it did what it did along the way.
 
-The tool catalogue is still being built. After the remaining tools and refinements land, the agent will run for longer periods to collect trading data, then that data will be used to train the model.
+In cloud mode, each finished coin is also written under `data/training/coins/`, with every accepted call in order and the thesis last. That recording is on whenever the agent is running in cloud mode. There is no extra start flag. Local Ollama runs do not write those files.
 
 ## Setup
 
@@ -65,7 +63,7 @@ Without `--llm cloud` and without `llm=cloud`, the daemon and the agent stay on 
 
 If a cloud call still fails after the retries, the coin is logged as a system skip. The agent is not asked to write a reject thesis, because the model could not be reached. If every cloud model is unavailable, the agent stops taking new decisions. The daemon stays up until any open paper position is closed by take-profit or stop-loss, then the daemon stops and logs that the cloud models are unreachable. It does not switch back to the local model on its own.
 
-Cloud calls are logged under `data/llm_calls/`.
+Cloud calls are logged under `data/llm_calls/`. Finished cloud coins are written under `data/training/coins/`, and the 15 minute follow-up watches are written under `data/training/watches/`.
 
 ## Run
 
@@ -104,6 +102,7 @@ uv run archetype sell <MINT>
 uv run archetype set-profit <MINT> <PCT>
 uv run archetype set-loss <MINT> <PCT>
 uv run archetype demo
+uv run archetype archive-runs
 ```
 
 ## Demo viewer

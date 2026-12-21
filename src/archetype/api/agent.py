@@ -299,7 +299,11 @@ def create_agent_router() -> APIRouter:
     ) -> dict[str, Any]:
         _, ledger = _rpc_ledger(request)
         return await asyncio.to_thread(
-            agent_reject, ledger, body.mint, reasoning=body.reasoning
+            agent_reject,
+            ledger,
+            body.mint,
+            reasoning=body.reasoning,
+            reject_kind="human",
         )
 
     @router.get("/events")

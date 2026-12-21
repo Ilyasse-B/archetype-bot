@@ -896,6 +896,23 @@ def demo_cmd(
     run_demo(host=DEMO_HOST, port=port, open_browser=open_browser)
 
 
+@app.command("archive-runs")
+def archive_runs_cmd() -> None:
+    """
+    move the current live run data into data/archive/<date>-old-runs.
+
+    the daemon has to be stopped first. kol wallet files stay where they are.
+    """
+    from archetype.training.archive import archive_old_runs
+
+    try:
+        dest = archive_old_runs()
+    except RuntimeError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from None
+    console.print(f"[green]archived old runs[/green] → {dest}")
+
+
 @app.command("stop")
 def stop_cmd(
     force: bool = typer.Option(

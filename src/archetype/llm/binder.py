@@ -284,6 +284,20 @@ class AgentToolkit:
             rating: float | None = None,
             rating_reasoning: str | None = None,
             decision: str = "reject",
+            name: str | None = None,
+            symbol: str | None = None,
+            coin_name: str | None = None,
+            coin_symbol: str | None = None,
+            reject_kind: str | None = None,
+            model: str | None = None,
+            provider: str | None = None,
+            run_id: str | None = None,
+            session_id: str | None = None,
+            mcap_usd: float | None = None,
+            rating_history: str | None = None,
+            narrative: str | None = None,
+            tools_used: str | None = None,
+            search_started_at: float | None = None,
         ) -> dict[str, Any]:
             denied = kit._need("free")
             if denied:
@@ -300,6 +314,18 @@ class AgentToolkit:
                 rating=rating,
                 rating_reasoning=rating_reasoning,
                 decision=decision or "reject",
+                name=coin_name or name,
+                symbol=coin_symbol or symbol,
+                reject_kind=reject_kind,
+                model=model,
+                provider=provider,
+                run_id=run_id,
+                session_id=session_id,
+                mcap_usd=mcap_usd,
+                rating_history=rating_history,
+                narrative=narrative,
+                tools_used=tools_used,
+                search_started_at=search_started_at,
             )
 
         return {

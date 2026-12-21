@@ -38,6 +38,7 @@ from archetype.execution import ensure_wallet
 from archetype.execution.tpsl import TpslEngine
 from archetype.price.live import LivePrices
 from archetype.llm.runner import AgentLoop
+from archetype.training.watch import WatchSupervisor
 
 log = logging.getLogger("archetype.app")
 
@@ -205,7 +206,17 @@ def create_app(
         # one vault socket per coin. peek and tp/sl read it, they dont open another.
         live_prices = LivePrices(rpc=rpc, ledger_path=ledger)
         tpsl = TpslEngine(rpc=rpc, ledger_path=ledger, live=live_prices)
-        agent_loop = AgentLoop(settings, rpc, tpsl=tpsl, live=live_prices)
+        watches = WatchSupervisor(
+            rpc,
+            ledger,
+            settings.data_dir,
+            live=live_prices,
+            floor_ratio=float(settings.filter_floor_ratio),
+        )
+        await watches.start()
+        agent_loop = AgentLoop(
+            settings, rpc, tpsl=tpsl, live=live_prices, watches=watches
+        )
         agent_loop.feed.on_push = lambda item: hub.publish(
             {"stream": "agent", "event": item}
         )
@@ -213,6 +224,7 @@ def create_app(
         app.state.tpsl_engine = tpsl
         app.state.live_prices = live_prices
         app.state.agent_loop = agent_loop
+        app.state.watches = watches
         await tpsl.start()
         await feed.start()
         await helius_feed.start()
@@ -229,6 +241,7 @@ def create_app(
         except asyncio.CancelledError:
             pass
         await agent_loop.stop()
+        await watches.stop()
         await helius_feed.stop()
         await feed.stop()
         await tpsl.stop()

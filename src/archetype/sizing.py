@@ -134,6 +134,13 @@ def levels_line(
     )
 
 
+# shown with the live mcap while searching, so an earlier wait reason is easier to recheck
+LIVE_BUY_NOTE = (
+    "live now: mcap_usd and required_buy_sol are the current values for this look. "
+    "a reason from an earlier look can be out of date if market cap has moved."
+)
+
+
 def size_line(
     ratio: float | None,
     mcap_usd: Any,
@@ -141,14 +148,17 @@ def size_line(
     settings: Any,
     sol_usd: Any = None,
 ) -> str | None:
-    """live line for each think: what a buy would be right now, or that its under the floor."""
+    """live line for each think: whether a buy can go through right now, and the sol size."""
     if ratio is None:
         return None
     if ratio < float(settings.buy_floor_ratio):
         lv = usd_levels(coin, settings, sol_usd)
         floor = f"${lv['buy_floor']:,.0f}" if lv else "the floor"
-        return f"required_buy_sol: none — market cap is under the buy floor of {floor}"
+        return (
+            "required_buy_sol: none — a buy would be refused on this look. "
+            f"market cap is under the buy floor of {floor}"
+        )
     return (
         f"required_buy_sol: {settings.buy_sol_for_ratio(ratio):g} — "
-        "what a buy would be at this market cap"
+        "a buy can go through on this look, at this SOL size"
     )

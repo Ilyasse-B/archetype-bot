@@ -235,6 +235,12 @@ def init_databases(active_path: Path, ledger_path: Path) -> None:
     with sqlite3.connect(ledger_path) as conn:
         conn.executescript(TRADING_LEDGER_SCHEMA)
         conn.commit()
+    # production columns and the post-watch table land on old and new ledgers
+    from archetype.agent.store import ensure_agent_tables
+    from archetype.execution.ledger import ensure_trade_ledger
+
+    ensure_trade_ledger(ledger_path)
+    ensure_agent_tables(ledger_path)
 
 
 def db_exists_and_ok(path: Path) -> bool:

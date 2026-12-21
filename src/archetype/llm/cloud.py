@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -146,6 +147,14 @@ class CloudChat:
         self.call_kind: str = "think"
         self.halted = False
         self.halt_reason = ""
+        # filled by the loop so each log line can be placed in a coin session
+        self.run_id: str | None = None
+        self.session_id: str | None = None
+        self.step: int | None = None
+        self.phase: str | None = None
+        self.round_id: int | None = None
+        self.parse_hint: str | None = None
+        self._last_call_id: str | None = None
 
     @classmethod
     def from_settings(
@@ -203,7 +212,21 @@ class CloudChat:
         clone.call_kind = "thesis" if kwargs.get("format") == "json" else "think"
         clone.halted = self.halted
         clone.halt_reason = self.halt_reason
+        clone.run_id = self.run_id
+        clone.session_id = self.session_id
+        clone.step = self.step
+        clone.phase = self.phase
+        clone.round_id = self.round_id
+        clone.parse_hint = self.parse_hint
         return clone
+
+    def note_parse(self, result: str, error: str = "") -> None:
+        """mark the last cloud line with whether the reply was accepted."""
+        from archetype.llm.cloud_log import mark_parse
+
+        if not self._last_call_id:
+            return
+        mark_parse(self.data_dir, self._last_call_id, result, error=error)
 
     async def ainvoke(self, messages: list[dict[str, str]]) -> Any:
         """send one chat call, rotating or retrying inside this one think."""
@@ -225,6 +248,7 @@ class CloudChat:
             if model_id is None:
                 if self.pool.all_exhausted():
                     self._halt("cloud free quota exhausted", exhausted=True)
+                    self._log_event("quota", model_id or "", "cloud free quota exhausted")
                     raise CloudUnavailable(
                         "cloud free quota exhausted", exhausted=True
                     )
@@ -244,11 +268,13 @@ class CloudChat:
                 kind = exc.kind
                 if kind == "exhausted":
                     self.pool.mark_exhausted(model_id, last)
+                    self._log_event("rotation", model_id, last)
                     # quota end is not a failed retry. try the next model.
                     attempts -= 1
                     continue
                 if kind == "missing" or kind == "bad_request":
                     self.pool.mark_disabled(model_id, last)
+                    self._log_event("rotation", model_id, last)
                     attempts -= 1
                     continue
                 if kind == "auth":
@@ -257,6 +283,7 @@ class CloudChat:
                 if kind == "moderation":
                     moderation_hops += 1
                     self.pool.cool(model_id, 1.0)
+                    self._log_event("moderation", model_id, last)
                     if moderation_hops >= 2:
                         raise CloudUnavailable(
                             "cloud moderation blocked this coin",
@@ -265,6 +292,7 @@ class CloudChat:
                     continue
                 if kind == "rate":
                     self.pool.cool(model_id, 60.0)
+                    self._log_event("rotation", model_id, last)
                     continue
                 # server / timeout / other
                 if attempts < _MAX_ATTEMPTS:
@@ -411,10 +439,21 @@ class CloudChat:
         """one jsonl line. the authorization header is never included."""
         if not self.log_calls:
             return
+        call_id = uuid.uuid4().hex
+        self._last_call_id = call_id
+        parse = "call failed" if error else "pending"
+        if error and ("timeout" in error.lower() or error == "timeout"):
+            parse = "timed out"
         record = {
             "ts": time.time(),
+            "call_id": call_id,
             "kind": self.call_kind,
             "mint": self.mint,
+            "run_id": self.run_id,
+            "session_id": self.session_id,
+            "step": self.step,
+            "phase": self.phase,
+            "round_id": self.round_id,
             "provider": "openai_compatible",
             "model": model_id,
             "thinking": False,
@@ -434,8 +473,27 @@ class CloudChat:
             "request_id": request_id,
             "error": error,
             "error_kind": kind,
+            "parse": parse,
         }
         append_call(self.data_dir, record)
+
+    def _log_event(self, kind: str, model_id: str, error: str) -> None:
+        """rotation, quota, or moderation. not a think."""
+        if not self.log_calls:
+            return
+        append_call(
+            self.data_dir,
+            {
+                "ts": time.time(),
+                "kind": kind,
+                "mint": self.mint,
+                "run_id": self.run_id,
+                "session_id": self.session_id,
+                "provider": "openai_compatible",
+                "model": model_id,
+                "error": error,
+            },
+        )
 
 
 class _CallFailed(Exception):

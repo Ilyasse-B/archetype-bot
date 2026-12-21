@@ -878,6 +878,7 @@ def run_watch_trade(
             mint,
             reasoning="manual reject (watch --trade)",
             decision="reject",
+            reject_kind="human",
         )
         console.print(f"[red]REJECTED[/red] {mint} → agent_rejects")
     else:
@@ -962,6 +963,7 @@ def run_filtered_trade_stream(
                     item.mint,
                     reasoning="manual reject (cli trade stream)",
                     decision="reject",
+                    reject_kind="human",
                 )
                 console.print(
                     f"[red]REJECTED[/red] {_coin_label(item)} → agent_rejects"
@@ -988,6 +990,7 @@ def run_filtered_trade_stream(
                     item.mint,
                     reasoning="manual reject after watch (cli trade stream)",
                     decision="reject",
+                    reject_kind="human",
                 )
                 console.print(
                     f"[red]REJECTED[/red] {_coin_label(item)} → agent_rejects"

@@ -14,7 +14,8 @@ import asyncio
 import json
 import logging
 import time
-from dataclasses import dataclass
+import uuid
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Literal, TypedDict
 
@@ -58,6 +59,7 @@ from archetype.tools.x_context import (
 )
 from archetype.tools.price_change import since_last_line, since_last_peek
 from archetype.sizing import (
+    LIVE_BUY_NOTE,
     buy_block,
     handoff_block,
     levels_line,
@@ -75,10 +77,11 @@ REJECT_THESIS_PATH = PROMPT_PATH.with_name("thesis_reject.md")
 Phase = Literal["idle", "searching", "locked"]
 _FREE_ACTIONS = frozenset({"reject", "hold", "buy"})
 _LOCKED_ACTIONS = frozenset({"hold", "sell", "revise_tpsl"})
-# first look counts. a 4th think while still searching is a reject.
-_MAX_SEARCH_LOOKS = 3
+# wall clock from focus start. no buy or reject by then closes the coin.
+_SEARCH_LIMIT_SEC = 60.0
 # bare wait / bare hold — watch price without a tool
 _PURE_WAIT_SEC = 10.0
+_SEARCH_TIMEOUT_REASON = "no buy or reject within 60 seconds"
 # actions that end the focus — tool would have no next think
 _TERMINAL_ACTIONS = frozenset({"reject", "sell"})
 
@@ -114,6 +117,12 @@ class LoopState(TypedDict, total=False):
     told_phase: str | None
     told_flat: bool | None
     told_summary_empty: bool | None
+    # one focus on one mint. training files are named after this.
+    session_id: str | None
+    # wall clock when searching started
+    search_started_at: float | None
+    # agent / search_timeout / timeout / system / handoff / human
+    reject_kind: str | None
 
 
 @dataclass
@@ -148,6 +157,15 @@ class LoopDeps:
     next_delay_sec: float | None = None
     # cloud quota gone or the key failed. no new model calls.
     cloud_halt: bool = False
+    # local or cloud. coin records and post-watches are cloud only.
+    llm_mode: str = "local"
+    run_id: str = ""
+    data_dir: Path | None = None
+    # post-trade watcher. none in tests that do not care.
+    watches: Any = None
+    # accepted cloud calls for the coin currently in focus
+    session_calls: list[dict[str, Any]] = field(default_factory=list)
+    session_model: str = ""
 
 
 # after an ai call, the agent has to run this many other tools before ai is back
@@ -420,6 +438,7 @@ async def _system_skip(
             rating=rated_rating,
             rating_reasoning=None,
             decision="system",
+            **_reject_fields(deps, state, mint, "system"),
         )
     except Exception as exc:  # noqa: BLE001
         log.info("SYSTEM SKIP not stored %s %s", mint, exc_text(exc))
@@ -442,9 +461,16 @@ async def _system_skip(
     }
 
 
-def _queue_reject(deps: LoopDeps, mint: str, steps: int, reason: str) -> LoopState:
-    """skip the model and reject. used when the search looks are used up."""
-    log.info("SEARCH CAP %s — %s", mint, reason)
+def _queue_reject(
+    deps: LoopDeps,
+    mint: str,
+    steps: int,
+    reason: str,
+    *,
+    reject_kind: str = "search_timeout",
+) -> LoopState:
+    """skip the model and reject. used when the search window has ended."""
+    log.info("SEARCH TIMEOUT %s — %s", mint, reason)
     deps.memory.append_event(
         mint,
         "decision",
@@ -460,8 +486,253 @@ def _queue_reject(deps: LoopDeps, mint: str, steps: int, reason: str) -> LoopSta
         "steps": steps,
         "pending_decision": decision.model_dump(),
         "last_error": reason,
+        "reject_kind": reject_kind,
         "route": "apply",
     }
+
+
+def _search_expired(state: LoopState) -> bool:
+    """true when searching has already used the 60 second window."""
+    started = state.get("search_started_at")
+    if not isinstance(started, (int, float)):
+        return False
+    return (time.time() - float(started)) >= _SEARCH_LIMIT_SEC
+
+
+def _close_reason(state: LoopState) -> str | None:
+    """fact line for the thesis prompt. none on a normal trade close."""
+    kind = state.get("reject_kind")
+    if kind == "search_timeout":
+        return "the search window ended without a buy or a reject"
+    if state.get("last_action") in ("reject", "system_reject"):
+        return "the model rejected the coin" if kind == "agent" else (kind or "reject")
+    return None
+
+
+def _arm_chat(
+    deps: LoopDeps,
+    state: LoopState,
+    mint: str,
+    step: int,
+    phase: str,
+) -> Any:
+    """put session fields on the chat so the cloud log can name this call."""
+    chat = deps.chat
+    if hasattr(chat, "mint"):
+        chat.mint = mint
+    if hasattr(chat, "session_id"):
+        chat.run_id = deps.run_id or None
+        chat.session_id = state.get("session_id")
+        chat.step = step
+        chat.phase = phase
+        chat.round_id = state.get("round_id")
+    pool = getattr(chat, "pool", None)
+    if pool is not None and hasattr(pool, "current_id"):
+        current = pool.current_id()
+        if current:
+            deps.session_model = current
+    return chat
+
+
+def _note_parse(chat: Any, result: str, error: str = "") -> None:
+    """cloud chats record whether the reply was accepted. local chats ignore this."""
+    note = getattr(chat, "note_parse", None)
+    if not callable(note):
+        return
+    try:
+        note(result, error)
+    except Exception:  # noqa: BLE001
+        log.info("parse mark failed", exc_info=True)
+
+
+def _remember_call(
+    deps: LoopDeps,
+    kind: str,
+    step: int,
+    phase: str,
+    messages: list[dict[str, str]],
+    reply: str,
+) -> None:
+    """keep an accepted cloud call for the coin record."""
+    if deps.llm_mode != "cloud" or not reply:
+        return
+    deps.session_calls.append(
+        {
+            "kind": kind,
+            "step": step,
+            "phase": phase,
+            "messages": list(messages) + [{"role": "assistant", "content": reply}],
+        }
+    )
+
+
+def _tools_used(history: list[Any]) -> list[str]:
+    """tool names from the focus history, first seen first."""
+    names: list[str] = []
+    for ev in history:
+        payload = ev.payload if isinstance(getattr(ev, "payload", None), dict) else {}
+        tool = payload.get("tool")
+        if isinstance(tool, str) and tool and tool not in names:
+            names.append(tool)
+        kind = getattr(ev, "kind", "")
+        if kind in ("metrics", "safety", "dex", "wallets", "website", "ai") and kind not in names:
+            names.append(kind)
+    return names
+
+
+def _reject_fields(
+    deps: LoopDeps,
+    state: LoopState,
+    mint: str,
+    kind: str,
+) -> dict[str, Any]:
+    """extra reject columns. missing bits stay null."""
+    del kind
+    coin = state.get("coin") if isinstance(state.get("coin"), dict) else {}
+    history = []
+    try:
+        history = deps.memory.history_for_thesis(mint) if mint else []
+    except Exception:  # noqa: BLE001
+        history = []
+    mcap = state.get("last_peek_mcap")
+    return {
+        "coin_name": coin.get("name") or None,
+        "coin_symbol": coin.get("symbol") or None,
+        "model": deps.session_model or None,
+        "provider": "openai_compatible" if deps.llm_mode == "cloud" else "ollama",
+        "run_id": deps.run_id or None,
+        "session_id": state.get("session_id"),
+        "mcap_usd": float(mcap) if isinstance(mcap, (int, float)) else None,
+        "rating_history": json.dumps(state.get("rating_history") or []),
+        "narrative": state.get("last_narrative"),
+        "tools_used": json.dumps(_tools_used(history)),
+        "search_started_at": state.get("search_started_at"),
+    }
+
+
+def _stamp_buy(deps: LoopDeps, state: LoopState, round_id: int) -> None:
+    """production fields known at the buy."""
+    from archetype.execution.ledger import stamp_round
+
+    try:
+        stamp_round(
+            deps.memory.ledger_path,
+            round_id,
+            model=deps.session_model or None,
+            provider="openai_compatible" if deps.llm_mode == "cloud" else "ollama",
+            run_id=deps.run_id or None,
+            session_id=state.get("session_id"),
+            looks_before_buy=int(state.get("steps") or 0),
+            search_started_at=state.get("search_started_at"),
+            bought_at=time.time(),
+            narrative=state.get("last_narrative"),
+        )
+    except Exception:  # noqa: BLE001
+        log.info("buy stamp failed round=%s", round_id, exc_info=True)
+
+
+def _stamp_close(
+    deps: LoopDeps,
+    state: LoopState,
+    round_id: int,
+    history: list[Any],
+) -> None:
+    """production fields known when the trade closes."""
+    from archetype.execution.ledger import stamp_round
+
+    rated = [h for h in (state.get("rating_history") or []) if h.get("rating") is not None]
+    try:
+        stamp_round(
+            deps.memory.ledger_path,
+            round_id,
+            rating_reasoning_initial=(rated[0].get("reasoning") if rated else None),
+            rating_reasoning_final=(rated[-1].get("reasoning") if rated else None),
+            narrative=state.get("last_narrative"),
+            tools_used=json.dumps(_tools_used(history)),
+            model=deps.session_model or None,
+            session_id=state.get("session_id"),
+            run_id=deps.run_id or None,
+        )
+    except Exception:  # noqa: BLE001
+        log.info("close stamp failed round=%s", round_id, exc_info=True)
+
+
+async def _write_cloud_session(
+    deps: LoopDeps,
+    state: LoopState,
+    mint: str,
+    rejected: bool,
+    rid: int | None,
+) -> None:
+    """write the coin record, then start a watch when this close is one we follow."""
+    if deps.llm_mode != "cloud":
+        return
+    session_id = str(state.get("session_id") or "")
+    if not session_id or not deps.session_calls:
+        return
+    from archetype.agent.store import latest_reject
+    from archetype.training.session import reject_outcome, trade_outcome, write_coin_record
+
+    data_dir = deps.data_dir or deps.memory.ledger_path.parent
+    if rejected:
+        kind = str(state.get("reject_kind") or "agent")
+        outcome = reject_outcome(deps.memory.ledger_path, mint, kind)
+    elif rid is not None:
+        outcome = trade_outcome(deps.memory.ledger_path, int(rid))
+    else:
+        outcome = {"kind": "closed"}
+    write_coin_record(
+        data_dir,
+        mint=mint,
+        session_id=session_id,
+        model=deps.session_model,
+        outcome=outcome,
+        calls=list(deps.session_calls),
+    )
+    watch_kind = None
+    reject_id = None
+    if not rejected and rid is not None:
+        watch_kind = "post_trade"
+    elif rejected and state.get("reject_kind") == "agent":
+        watch_kind = "post_reject"
+    elif rejected and state.get("reject_kind") == "search_timeout":
+        watch_kind = "post_timeout"
+    if watch_kind is None or deps.watches is None:
+        deps.session_calls = []
+        return
+    if rejected:
+        row = latest_reject(deps.memory.ledger_path, mint) or {}
+        reject_id = row.get("id")
+        entry = row.get("mcap_usd") or state.get("last_peek_mcap")
+        peak = entry
+    else:
+        facts = deps.memory.round_row(int(rid)) if rid is not None else {}
+        facts = facts or {}
+        entry = facts.get("entry_fdv_usd")
+        peak = entry
+        gain = facts.get("peak_gain_pct")
+        if isinstance(entry, (int, float)) and isinstance(gain, (int, float)):
+            peak = float(entry) * (1.0 + float(gain) / 100.0)
+    coin = state.get("coin") if isinstance(state.get("coin"), dict) else {}
+    try:
+        await deps.watches.begin(
+            {
+                "session_id": session_id,
+                "mint": mint,
+                "kind": watch_kind,
+                "round_id": rid,
+                "reject_id": reject_id,
+                "entry_mcap_usd": entry,
+                "peak_mcap_usd": peak,
+                "migration_price_sol": coin.get("migration_price_sol"),
+                "pool": coin.get("pool_address") or coin.get("pool"),
+                "name": coin.get("name"),
+                "symbol": coin.get("symbol"),
+            }
+        )
+    except Exception:  # noqa: BLE001
+        log.info("watch not started %s", mint, exc_info=True)
+    deps.session_calls = []
 
 
 def _timed_out(exc: BaseException) -> bool:
@@ -912,7 +1183,16 @@ async def _pop(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
     )
     if skip:
         log.info("SKIP LOW MCAP %s %s", mint, skip)
-        await deps.tools.call("reject", mint=mint, reasoning=skip)
+        await deps.tools.call(
+            "reject",
+            mint=mint,
+            reasoning=skip,
+            reject_kind="handoff",
+            coin_name=coin.get("name") or None,
+            coin_symbol=coin.get("symbol") or None,
+            mcap_usd=float(live_mcap) if isinstance(live_mcap, (int, float)) else None,
+            run_id=deps.run_id or None,
+        )
         _emit(
             deps,
             "reject",
@@ -943,6 +1223,10 @@ async def _pop(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
         coin = await _prepare_focus_website(deps, mint, coin)
         coin = await _prepare_focus_x(deps, mint, coin)
     deps.memory.begin_focus(mint)
+    deps.session_calls = []
+    deps.session_model = ""
+    session_id = uuid.uuid4().hex
+    search_started_at = time.time()
     deps.tools.set_focus("free", mint)
     _clear_tool_focus(deps)
     _vamp_set_focus(deps, mint)
@@ -980,6 +1264,9 @@ async def _pop(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
         "told_flat": None,
         "told_summary_empty": None,
         "route": "think",
+        "session_id": session_id,
+        "search_started_at": search_started_at,
+        "reject_kind": None,
         **_RATING_RESET,
     }
 
@@ -995,12 +1282,12 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
     await _arm_price_watch(deps, mint, coin if isinstance(coin, dict) else {})
 
     looks_done = int(state.get("steps") or 0)
-    if phase != "locked" and looks_done >= _MAX_SEARCH_LOOKS:
+    if phase != "locked" and _search_expired(state):
         return _queue_reject(
             deps,
             mint,
             looks_done,
-            "looked 3 times without a buy or a reject",
+            _SEARCH_TIMEOUT_REASON,
         )
 
     peek = await deps.tools.call("peek_price", mint=mint)
@@ -1104,9 +1391,7 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
     # nothing rated yet this focus → both rating fields are required on this reply
     first_turn = state.get("rating") is None
     try:
-        chat = deps.chat
-        if hasattr(chat, "mint"):
-            chat.mint = mint
+        chat = _arm_chat(deps, state, mint, steps, phase)
         if hasattr(chat, "bind"):
             chat = chat.bind(
                 format=decision_format(
@@ -1151,6 +1436,7 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
         require_first_rating(decision, first_turn=first_turn)
     except CloudUnavailable as exc:
         raw = exc_text(exc)
+        _note_parse(chat, "call failed", raw)
         _save_think(deps, mint, messages, reply or None, error=raw)
         log.info("CLOUD UNAVAILABLE %s %s", mint, raw)
         if exc.exhausted or exc.fatal:
@@ -1170,6 +1456,7 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
         )
     except (DecisionInvalid, Exception) as exc:  # noqa: BLE001
         raw = exc_text(exc)
+        _note_parse(chat, "timed out" if _timed_out(exc) else "invalid", raw)
         _save_think(deps, mint, messages, reply or None, error=raw)
         # one timeout and we drop the coin. retrying just burns another 2 minutes.
         if phase != "locked" and _timed_out(exc):
@@ -1194,23 +1481,25 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
                     "steps": steps,
                     "pending_decision": decision.model_dump(),
                     "last_error": reason,
+                    "reject_kind": "timeout",
                     "route": "apply",
                     **seen,
                 },
                 peek_state,
             )
-        # third look still wasn't a decision. don't ask again.
-        if phase != "locked" and steps >= _MAX_SEARCH_LOOKS:
+        # window ended while this failed think was in flight
+        if phase != "locked" and _search_expired(state):
             return _with_peek(
                 _queue_reject(
                     deps,
                     mint,
                     steps,
-                    "looked 3 times without a buy or a reject",
+                    _SEARCH_TIMEOUT_REASON,
                 ),
                 peek_state,
             )
         # bad json — stay on the coin, do not trade
+        _note_parse(chat, "coached", raw)
         note = coach_text(raw)
         log.info("THINK FAIL %s %s", mint, raw)
         deps.memory.append_event(mint, "error", {"error": note})
@@ -1236,6 +1525,8 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
     # tool-only, or wait/hold + tool — fetch now; result on next think
     if tool_name and action in (None, "hold"):
         burn_look = action == "hold"
+        _note_parse(chat, "accepted")
+        _remember_call(deps, "think", steps, phase, messages, reply)
         return await _run_agent_tool(
             deps,
             state,
@@ -1252,6 +1543,8 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
         )
 
     # action-only, or buy/revise + tool (tool runs in apply after the trade)
+    _note_parse(chat, "accepted")
+    _remember_call(deps, "think", steps, phase, messages, reply)
     _save_think(deps, mint, messages, reply)
     prev = (window.summary or "").strip()
     narrative = decision.narrative.strip()
@@ -1344,10 +1637,11 @@ async def _apply(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
     if (
         decision.action == "hold"
         and phase != "locked"
-        and int(state.get("steps") or 0) >= _MAX_SEARCH_LOOKS
+        and _search_expired(state)
     ):
-        reason = "looked 3 times without a buy or a reject"
-        log.info("SEARCH CAP %s — %s", mint, reason)
+        reason = _SEARCH_TIMEOUT_REASON
+        log.info("SEARCH TIMEOUT %s — %s", mint, reason)
+        state = {**state, "reject_kind": "search_timeout"}
         deps.memory.append_event(
             mint,
             "decision",
@@ -1409,12 +1703,15 @@ async def _apply(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
 
     if decision.action == "reject":
         rated = _last_rating(state)
+        kind = str(state.get("reject_kind") or "agent")
         result = await deps.tools.call(
             "reject",
             mint=mint,
             reasoning=decision.reasoning,
             rating=rated[0],
             rating_reasoning=rated[1],
+            reject_kind=kind,
+            **_reject_fields(deps, state, mint, kind),
         )
         if not result.get("ok"):
             return {
@@ -1435,7 +1732,7 @@ async def _apply(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
         _clear_vamp(deps)
         _clear_tool_focus(deps)
         # same close as a sell: thesis, then the next coin.
-        return {"last_action": "reject", "route": "close"}
+        return {"last_action": "reject", "reject_kind": kind, "route": "close"}
 
     if decision.action == "buy":
         fields = decision.buy_fields()
@@ -1476,6 +1773,8 @@ async def _apply(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
             }
         deps.tools.set_focus("locked", mint)
         rid = ((result.get("fill") or {}).get("position") or {}).get("round_id")
+        if rid is not None:
+            _stamp_buy(deps, state, int(rid))
         log.info(
             "BUY %s sol=%s tp=%s sl=%s",
             mint,
@@ -1694,14 +1993,29 @@ async def _close(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
             thesis = ""
             log.info("THESIS SKIPPED %s — llm was not called", mint)
         else:
-            chat = deps.chat
-            if hasattr(chat, "mint"):
-                chat.mint = mint
+            chat = _arm_chat(
+                deps,
+                state,
+                mint,
+                int(state.get("steps") or 0) + 1,
+                "close",
+            )
             if hasattr(chat, "bind"):
                 chat = chat.bind(format="json")
             msg = await chat.ainvoke(thesis_messages)
             reply = _message_text(msg)
-            thesis = _parse_thesis(reply) or summary
+            parsed = _parse_thesis(reply)
+            thesis = parsed or summary
+            _note_parse(chat, "accepted" if parsed else "invalid")
+            if parsed:
+                _remember_call(
+                    deps,
+                    "thesis",
+                    int(state.get("steps") or 0) + 1,
+                    "close",
+                    thesis_messages,
+                    reply,
+                )
             if mint:
                 deps.memory.add_turn(mint, render_thesis(thesis_messages, reply))
     except Exception as exc:  # noqa: BLE001
@@ -1720,6 +2034,13 @@ async def _close(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
             deps.memory.save_reject_log(mint)
         except Exception as exc:  # noqa: BLE001
             log.info("REJECT LOG NOT STORED %s %s", mint, exc)
+        if thesis.strip() and not skip_thesis:
+            try:
+                from archetype.agent.store import write_reject_thesis
+
+                write_reject_thesis(deps.memory.ledger_path, mint, thesis)
+            except Exception as exc:  # noqa: BLE001
+                log.info("REJECT THESIS NOT STORED %s %s", mint, exc)
     elif rid is not None and mint:
         try:
             deps.memory.save_round_log(int(rid), mint)
@@ -1757,7 +2078,11 @@ async def _close(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
         )
     _emit(deps, "thesis", **thesis_emit)
     if mint:
+        if rid is not None and not rejected:
+            _stamp_close(deps, state, int(rid), history)
+        # focus socket goes first, then the watch takes its own subscriptions
         await _stop_price_watch(deps, mint)
+        await _write_cloud_session(deps, state, mint, rejected, rid)
         coin_label = str(
             (facts or {}).get("symbol")
             or coin.get("symbol")
@@ -1792,6 +2117,9 @@ async def _close(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
         "last_narrative": thesis,
         "steps": int(state.get("steps") or 0) + 1,
         "route": "stop",
+        "session_id": None,
+        "search_started_at": None,
+        "reject_kind": None,
         **_RATING_RESET,
     }
 
@@ -2204,6 +2532,8 @@ def _delta(
             lines.append(f"mcap_usd: {live_mcap:,.0f}")
             if size_text:
                 lines.append(size_text)
+                # searching only. tells the model these two lines are this look, not an earlier one
+                lines.append(LIVE_BUY_NOTE)
         holding = bool(peek.get("holding"))
         if holding:
             lines.append(f"pnl_pct: {peek.get('pnl_pct')}")
@@ -2295,6 +2625,7 @@ def _thesis_messages(
         "buy_mcap_usd": _event_mcap(history, "buy", "buy_mcap_usd"),
         "sell_mcap_usd": _event_mcap(history, ("tpsl", "sell"), "sell_mcap_usd"),
         "narrative": (narrative or "").strip() or None,
+        "close_reason": _close_reason(state),
         **_rating_facts(state, facts),
     }
     lines = [f"{key}: {val}" for key, val in fields.items() if val not in (None, "")]

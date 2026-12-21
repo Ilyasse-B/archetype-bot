@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import uuid
 from typing import Any
 
 import httpx
@@ -53,11 +54,14 @@ class AgentLoop:
         lock: LockLoop | None = None,
         idle_sec: float = 2.0,
         think_sec: float = 12.0,
+        watches: Any = None,
     ) -> None:
         self.settings = settings
         self.rpc = rpc
         self.tpsl = tpsl
         self.live = live
+        self.watches = watches
+        self.run_id = ""
         self.idle_sec = idle_sec
         self.think_sec = think_sec
         self._lock = lock
@@ -128,6 +132,7 @@ class AgentLoop:
         if mode != self.llm_mode:
             self._lock = None
         self.llm_mode = mode
+        self.run_id = uuid.uuid4().hex
         self.draining = False
         self.drain_reason = ""
         self.daemon_stop_reason = ""
@@ -191,6 +196,10 @@ class AgentLoop:
                 abort_reason=None,
                 vamp=self.vamp,
                 focus_hook=self._on_focus_change,
+                llm_mode=self.llm_mode,
+                run_id=self.run_id,
+                data_dir=self.settings.data_dir,
+                watches=self.watches,
             )
         )
 

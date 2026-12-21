@@ -88,6 +88,18 @@ def agent_reject(
     rating: float | None = None,
     rating_reasoning: str | None = None,
     decision: str = "reject",
+    name: str | None = None,
+    symbol: str | None = None,
+    reject_kind: str | None = None,
+    model: str | None = None,
+    provider: str | None = None,
+    run_id: str | None = None,
+    session_id: str | None = None,
+    mcap_usd: float | None = None,
+    rating_history: str | None = None,
+    narrative: str | None = None,
+    tools_used: str | None = None,
+    search_started_at: float | None = None,
 ) -> dict[str, Any]:
     """log reject for training / never-revisit policy. rating is the agent's latest, if any."""
     rid = record_reject(
@@ -97,6 +109,18 @@ def agent_reject(
         decision=decision or "reject",
         rating=rating,
         rating_reasoning=rating_reasoning,
+        name=name,
+        symbol=symbol,
+        reject_kind=reject_kind,
+        model=model,
+        provider=provider,
+        run_id=run_id,
+        session_id=session_id,
+        mcap_usd=mcap_usd,
+        rating_history=rating_history,
+        narrative=narrative,
+        tools_used=tools_used,
+        search_started_at=search_started_at,
     )
     return {
         "ok": True,
@@ -104,4 +128,5 @@ def agent_reject(
         "mint": mint.strip(),
         "reasoning": reasoning,
         "rating": rating,
+        "reject_kind": reject_kind,
     }

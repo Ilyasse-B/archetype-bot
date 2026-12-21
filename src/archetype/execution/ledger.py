@@ -27,6 +27,19 @@ _ROUND_COLS = {
     "rating_initial": "REAL",
     "rating_final": "REAL",
     "rating_history": "TEXT",
+    # production fields for a later training pass. all optional.
+    "model": "TEXT",
+    "provider": "TEXT",
+    "run_id": "TEXT",
+    "session_id": "TEXT",
+    "exit_reason": "TEXT",
+    "rating_reasoning_initial": "TEXT",
+    "rating_reasoning_final": "TEXT",
+    "narrative": "TEXT",
+    "looks_before_buy": "INTEGER",
+    "tools_used": "TEXT",
+    "search_started_at": "REAL",
+    "bought_at": "REAL",
 }
 _FILL_COLS = {
     "spot_price_sol": "REAL",
@@ -253,7 +266,7 @@ def finalize_round(
     with sqlite3.connect(ledger_path) as conn:
         conn.row_factory = sqlite3.Row
         fills = conn.execute(
-            "SELECT side, sol, price_sol, fdv_usd, timestamp, spot_price_sol, impact_pct "
+            "SELECT side, mode, sol, price_sol, fdv_usd, timestamp, spot_price_sol, impact_pct "
             "FROM trade_fills WHERE round_id = ? ORDER BY id ASC",
             (int(round_id),),
         ).fetchall()
@@ -274,6 +287,7 @@ def finalize_round(
         last_sell_impact = None
         last_sell_price = exit_price_sol
         last_sell_fdv = exit_fdv_usd
+        last_sell_mode = None
 
         for f in fills:
             if f["side"] == "buy":
@@ -291,6 +305,7 @@ def finalize_round(
                 sell_n += 1
                 last_sell_price = float(f["price_sol"])
                 last_sell_impact = f["impact_pct"]
+                last_sell_mode = f["mode"]
                 if f["fdv_usd"] is not None:
                     last_sell_fdv = float(f["fdv_usd"])
 
@@ -334,7 +349,8 @@ def finalize_round(
                 closed_at = CURRENT_TIMESTAMP,
                 entry_spot_price_sol = ?,
                 entry_impact_pct = ?,
-                exit_impact_pct = ?
+                exit_impact_pct = ?,
+                exit_reason = COALESCE(exit_reason, ?)
             WHERE id = ?
             """,
             (
@@ -354,6 +370,7 @@ def finalize_round(
                 first_buy_spot if first_buy_spot is not None else entry_price,
                 first_buy_impact,
                 last_sell_impact,
+                _exit_reason(last_sell_mode),
                 int(round_id),
             ),
         )
@@ -370,6 +387,34 @@ def finalize_round(
         sell_count=sell_n,
         time_held_seconds=held,
     )
+
+
+def _exit_reason(mode: Any) -> str:
+    """tp / sl stay as they are. any other flat sell is a sell."""
+    text = str(mode or "").strip().lower()
+    if text in ("tp", "sl"):
+        return text
+    return "sell"
+
+
+def stamp_round(ledger_path: Path, round_id: int, **fields: Any) -> None:
+    """write optional production columns onto one round. unknown keys are ignored."""
+    allowed = set(_ROUND_COLS) | {
+        "name",
+        "symbol",
+        "thesis",
+        "tp",
+        "sl",
+    }
+    use = {key: val for key, val in fields.items() if key in allowed and val is not None}
+    if not use:
+        return
+    ensure_trade_ledger(ledger_path)
+    sets = ", ".join(f"{key} = ?" for key in use)
+    values = list(use.values()) + [int(round_id)]
+    with sqlite3.connect(ledger_path) as conn:
+        conn.execute(f"UPDATE trade_rounds SET {sets} WHERE id = ?", values)
+        conn.commit()
 
 
 def list_fills_for_round(ledger_path: Path, round_id: int) -> list[dict[str, Any]]:
