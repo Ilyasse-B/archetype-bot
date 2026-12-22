@@ -95,7 +95,9 @@ def coin_info_from_event(event: MigrationEvent) -> dict[str, Any]:
         "migration_mcap_sol": metrics.get("migration_mcap_sol"),
         "migration_mcap_usd": metrics.get("migration_mcap_usd"),
         "estimated_global_fees_sol": metrics.get("estimated_global_fees_sol"),
-        # true when birdeye fees cleared the hard floor but still under the soft warn bar
+        # same tracker read as estimated_global_fees_sol. kept so the follow line can label it.
+        "tracker_fees_sol": metrics.get("tracker_fees_sol"),
+        # true when tracker fees cleared the hard floor but still under the soft warn bar
         "fees_check_needed": bool(metrics.get("fees_check_needed")),
         "fees_warn_below_sol": metrics.get("fees_warn_below_sol"),
         "pool_sol_at_migrate": metrics.get("pool_sol_at_migrate"),

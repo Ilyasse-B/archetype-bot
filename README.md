@@ -6,7 +6,7 @@ Local Solana memecoin agent. One coin at a time, paper fills only.
 
 The project is in progress.
 
-**Already built:** a LangGraph agent loop on local Ollama `llama3.2:3b` (buy, reject, wait, hold, revise TP/SL, sell, thesis), an optional cloud mode of choice, migration ingest, deterministic filters (including Birdeye global-fees on every venue), paper trading across the supported AMMs, live peek / market-cap move since last peek, safety and Dexscreener checks, tracked wallets (KOL holder tool), OTC desks lookups, and a separate localhost demo viewer around the daemon.
+**Already built:** a LangGraph agent loop on local Ollama `llama3.2:3b` (buy, reject, wait, hold, revise TP/SL, sell, thesis), an optional cloud mode of choice, migration ingest, deterministic filters (including Solana Tracker global fees on every venue), paper trading across the supported AMMs, live peek / market-cap move since last peek, safety and Dexscreener checks, tracked wallets (KOL holder tool), OTC desks lookups, and a separate localhost demo viewer around the daemon.
 
 Cloud mode now also records each finished coin for later training. Searching ends after 60 seconds if the agent has not bought or rejected. After a trade, an agent reject, or that timeout, the coin is watched for 15 minutes.
 
@@ -33,7 +33,7 @@ uv sync
 cp .env.example .env
 ```
 
-Fill `ARCHETYPE_HELIUS_API_KEY`, `ARCHETYPE_SOLANA_TRACKER_API_KEY`, and `ARCHETYPE_BIRDEYE_API_KEY` in `.env`. For the website tool also set `ARCHETYPE_URL_SCANS_API_KEY` and `ARCHETYPE_FIRECRAWL_API_KEY`. For the AI question tool set `ARCHETYPE_GROQ_API_KEY` (Groq). `ARCHETYPE_GEMINI_API_KEY` is optional and unused in v1. Cloud mode also needs `ARCHETYPE_CLOUD_API_KEY`, plus a local model list (see below).
+Fill `ARCHETYPE_HELIUS_API_KEY` and `ARCHETYPE_SOLANA_TRACKER_API_KEY` in `.env`. The fee gate reads Solana Tracker. For the website tool also set `ARCHETYPE_URL_SCANS_API_KEY` and `ARCHETYPE_FIRECRAWL_API_KEY`. For the AI question tool set `ARCHETYPE_GROQ_API_KEY` (Groq). `ARCHETYPE_GEMINI_API_KEY` is optional and unused in v1. Cloud mode also needs `ARCHETYPE_CLOUD_API_KEY`, plus a local model list (see below).
 
 ## Local and cloud
 

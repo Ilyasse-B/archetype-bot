@@ -55,7 +55,7 @@ class Settings(BaseSettings):
     pumpportal_api_key: str = ""
     # solana tracker data api. empty means those lines stay unavailable.
     solana_tracker_api_key: str = ""
-    # birdeye — migrate filter reads global_fees_paid from token_overview
+    # birdeye key stays loaded. the fee gate now reads solana tracker instead.
     birdeye_api_key: str = ""
     # website tool — urlscans legitimacy + firecrawl page summary
     url_scans_api_key: str = ""

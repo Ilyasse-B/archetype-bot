@@ -161,6 +161,21 @@ def _print_migration_rows(migrations: list[dict], show_filter: bool = False) -> 
     console.print(table)
 
 
+def _fee_bits(metrics: dict, fees: object) -> str:
+    """tracker fee label for the follow line. this number is the gate."""
+    bits = ""
+    shown = fees if isinstance(fees, (int, float)) else metrics.get("tracker_fees_sol")
+    if isinstance(shown, (int, float)):
+        bits += f" tracker~{shown:.2f}SOL"
+    elif "estimated_global_fees_sol" in metrics or "tracker_fees_sol" in metrics:
+        bits += " tracker~?"
+    if isinstance(shown, (int, float)) and (
+        metrics.get("fees_check_needed") or shown < 2.25
+    ):
+        bits += " [yellow]CHECK[/yellow]"
+    return bits
+
+
 def _print_follow_migration(m: dict) -> None:
     """one migration line in the live follow view."""
     ts = datetime.now().strftime("%H:%M:%S")
@@ -186,11 +201,7 @@ def _print_follow_migration(m: dict) -> None:
         extra += f" socials={socials}"
     if isinstance(mcap, (int, float)):
         extra += f" mcap=${mcap:,.0f}"
-    if isinstance(fees, (int, float)):
-        if metrics.get("fees_check_needed") or fees < 2.25:
-            extra += f" [yellow]fees~{fees:.2f}SOL CHECK[/yellow]"
-        else:
-            extra += f" fees~{fees:.2f}SOL"
+    extra += _fee_bits(metrics, fees)
     console.print(
         f"[green]{ts}[/green] #{m.get('id')} {tag} mint={mint}{extra}"
         + (f" — {reason_s}" if reason_s and passed is False else "")

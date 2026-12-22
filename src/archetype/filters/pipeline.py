@@ -2,7 +2,7 @@
 deterministic single-pass filters for a migration event.
 
 runs once per mint right after a feed fires — not continuous metrics.
-birdeye global fees apply to every venue. bonding-curve deployer checks stay pump-only.
+solana tracker global fees apply to every venue. bonding-curve deployer checks stay pump-only.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from archetype.filters.blacklist import (
     is_mint_blacklisted,
     log_filter_reject,
 )
-from archetype.filters.birdeye import fetch_global_fees_paid
+from archetype.filters.tracker_fees import fetch_tracker_fees_sol
 from archetype.filters.decode import (
     bonding_curve_pda,
     extract_pool_from_migrate_tx,
@@ -412,7 +412,7 @@ def run_onchain_filters(
         if not curve_ok:
             return _done(result, ledger_path, finalize=finalize)
 
-    # --- all venues: birdeye global fees (same 1 SOL floor) ---
+    # --- all venues: solana tracker global fees (same 1 SOL floor) ---
     if not _check_global_fees(event.mint, result, thresholds):
         return _done(result, ledger_path, finalize=finalize)
 
@@ -517,15 +517,20 @@ def _check_global_fees(
     result: FilterResult,
     thresholds: FilterThresholds,
 ) -> bool:
-    """birdeye global_fees_paid floor — every venue. false → caller should _done."""
+    """
+    solana tracker risk.fees.total floor — every venue. false → caller should _done.
+
+    one read. no birdeye call and no delayed re-check.
+    """
     try:
-        fees_sol = fetch_global_fees_paid(mint)
+        fees_sol = fetch_tracker_fees_sol(mint)
     except Exception as exc:  # noqa: BLE001
         result.fail(f"global fees unavailable: {exc}")
         return False
 
     result.metrics["estimated_global_fees_sol"] = fees_sol
-    result.metrics["fees_method"] = "birdeye token_overview global_fees_paid"
+    result.metrics["tracker_fees_sol"] = fees_sol
+    result.metrics["fees_method"] = "solana tracker risk.fees.total"
     result.metrics["fees_check_needed"] = fees_sol < thresholds.fees_warn_below_sol
     result.metrics["fees_warn_below_sol"] = thresholds.fees_warn_below_sol
 
@@ -607,6 +612,16 @@ def _check_lp_burned(pool: PoolInfo) -> tuple[bool, str]:
     return True, f"lp_supply={lp_supply} (ok; no extra rpc)"
 
 
+def fee_compare_note(metrics: dict[str, Any]) -> str:
+    """tracker fee for a reject log. empty if fees were never read."""
+    fees = metrics.get("estimated_global_fees_sol")
+    if isinstance(fees, (int, float)):
+        return f" tracker~{float(fees):.2f}SOL"
+    if "tracker_fees_sol" in metrics or "estimated_global_fees_sol" in metrics:
+        return " tracker~?"
+    return ""
+
+
 def _done(
     result: FilterResult,
     ledger_path: Path,
@@ -619,13 +634,13 @@ def _done(
     if not result.passed:
         reason = "; ".join(result.reasons)
         log_filter_reject(ledger_path, result.mint, reason)
-        log.info("FILTER REJECT %s — %s", result.mint, reason)
+        log.info("FILTER REJECT %s — %s%s", result.mint, reason, fee_compare_note(result.metrics))
     else:
         fees = result.metrics.get("estimated_global_fees_sol")
         fees_s = f"{float(fees):.2f}" if fees is not None else "-"
         fees_note = " fees=CHECK" if result.metrics.get("fees_check_needed") else ""
         log.info(
-            "FILTER PASS %s — venue=%s mcap=$%.0f fees~%sSOL%s pool=%.2fSOL",
+            "FILTER PASS %s — venue=%s mcap=$%.0f tracker~%sSOL%s pool=%.2fSOL",
             result.mint,
             result.metrics.get("venue"),
             float(result.metrics.get("market_cap_usd") or 0),

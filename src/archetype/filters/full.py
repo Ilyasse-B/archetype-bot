@@ -9,7 +9,7 @@ from pathlib import Path
 
 from archetype.filters.blacklist import log_filter_reject
 from archetype.filters.helius import HeliusRpc
-from archetype.filters.pipeline import FilterResult, run_onchain_filters
+from archetype.filters.pipeline import FilterResult, fee_compare_note, run_onchain_filters
 from archetype.filters.thresholds import DEFAULT_THRESHOLDS, FilterThresholds
 from archetype.ingest.models import MigrationEvent
 from archetype.metadata.fetch import fetch_token_metadata
@@ -36,7 +36,12 @@ def run_full_filters(
     if not result.passed:
         reason = "; ".join(result.reasons)
         log_filter_reject(ledger_path, event.mint, reason)
-        log.info("FILTER REJECT %s — %s", event.mint, reason)
+        log.info(
+            "FILTER REJECT %s — %s%s",
+            event.mint,
+            reason,
+            fee_compare_note(result.metrics),
+        )
         return result
 
     # on-chain passed → pull off-chain metadata + socials
@@ -59,7 +64,12 @@ def run_full_filters(
             result.fail(reason)
         reason = "; ".join(result.reasons)
         log_filter_reject(ledger_path, event.mint, reason)
-        log.info("FILTER REJECT %s — %s", event.mint, reason)
+        log.info(
+            "FILTER REJECT %s — %s%s",
+            event.mint,
+            reason,
+            fee_compare_note(result.metrics),
+        )
         return result
 
     # wave C — only on PASS: mint lookup on otcdesks (empty = not otc)
@@ -79,7 +89,7 @@ def run_full_filters(
     fees_note = " fees=CHECK" if result.metrics.get("fees_check_needed") else ""
     otc_note = " otc=yes" if result.metrics.get("otc") else ""
     log.info(
-        "FILTER PASS %s — mcap=$%.0f fees~%sSOL%s socials=%s name=%s%s",
+        "FILTER PASS %s — mcap=$%.0f tracker~%sSOL%s socials=%s name=%s%s",
         event.mint,
         float(result.metrics.get("market_cap_usd") or 0),
         fees_s,
