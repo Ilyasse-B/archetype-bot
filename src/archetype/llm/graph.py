@@ -4,7 +4,7 @@ lock-loop state machine.
 one tick = one transition, then stop. the daemon (later) calls tick again.
 no model call when the backlog is empty.
 searching: pop one coin, one decision (reject / hold / buy) and/or tool.
-locked: one decision (hold / revise_tpsl / sell) and/or tool from the locked prompt plus the last 5 events.
+locked: one decision (hold / revise_tpsl / sell) and/or tool. the think is a chat for this coin.
 flat bag: one thesis call over the full history, then unlock.
 """
 
@@ -117,6 +117,8 @@ class LoopState(TypedDict, total=False):
     told_phase: str | None
     told_flat: bool | None
     told_summary_empty: bool | None
+    # highest event id already shown in this coin's chat
+    chat_event_id: int | None
     # one focus on one mint. training files are named after this.
     session_id: str | None
     # wall clock when searching started
@@ -1000,6 +1002,28 @@ def _emit(deps: LoopDeps, kind: str, **fields: Any) -> None:
         log.debug("agent feed emit failed", exc_info=True)
 
 
+def _remember_chat(
+    deps: LoopDeps,
+    mint: str,
+    messages: list[dict[str, str]],
+    reply: str,
+) -> None:
+    """keep the look and the reply. the next think sends them back."""
+    if not mint or not reply:
+        return
+    user = ""
+    for msg in reversed(messages):
+        if msg.get("role") == "user":
+            user = str(msg.get("content") or "")
+            break
+    try:
+        if user:
+            deps.memory.add_chat(mint, "user", user)
+        deps.memory.add_chat(mint, "assistant", reply)
+    except Exception:  # noqa: BLE001
+        log.info("chat turn not stored %s", mint, exc_info=True)
+
+
 def _save_think(
     deps: LoopDeps,
     mint: str,
@@ -1270,6 +1294,7 @@ async def _pop(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
         "told_phase": None,
         "told_flat": None,
         "told_summary_empty": None,
+        "chat_event_id": None,
         "route": "think",
         "session_id": session_id,
         "search_started_at": search_started_at,
@@ -1380,6 +1405,9 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
         since=since,
         opening=opening,
         onchain=onchain,
+        memory=deps.memory,
+        mint=mint,
+        llm_mode=deps.llm_mode,
     )
     steps = int(state.get("steps") or 0) + 1
     # clear bare-wait override unless this think sets it again
@@ -1450,10 +1478,11 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
             deps.cloud_halt = True
         if phase == "locked":
             # bag stays open. tp/sl still runs. no reject, no thesis.
-            return _with_peek(
-                {"last_error": raw, "route": "stop", **seen},
-                peek_state,
-            )
+            failed = {"last_error": raw, "route": "stop", **seen}
+            # failed think did not enter the chat. keep the old event cursor
+            # so the next look still sees the tool result.
+            failed["chat_event_id"] = state.get("chat_event_id")
+            return _with_peek(failed, peek_state)
         return await _system_skip(
             deps,
             state,
@@ -1513,10 +1542,9 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
         _emit(deps, "error", mint=mint, error=note)
         # failed think still consumes the one-think suppress window
         deps.suppress_tool = None
-        return _with_peek(
-            {"steps": steps, "last_error": note, "route": "stop", **seen},
-            peek_state,
-        )
+        failed = {"steps": steps, "last_error": note, "route": "stop", **seen}
+        failed["chat_event_id"] = state.get("chat_event_id")
+        return _with_peek(failed, peek_state)
 
     tool_name = decision.tool
     action = decision.action
@@ -1553,6 +1581,7 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
     _note_parse(chat, "accepted")
     _remember_call(deps, "think", steps, phase, messages, reply)
     _save_think(deps, mint, messages, reply)
+    _remember_chat(deps, mint, messages, reply)
     prev = (window.summary or "").strip()
     narrative = decision.narrative.strip()
     narrative_updated = bool(narrative) and narrative != prev
@@ -2291,6 +2320,7 @@ async def _run_agent_tool(
     """
     kind = decision.tool or "metrics"
     _save_think(deps, mint, messages, reply)
+    _remember_chat(deps, mint, messages, reply)
     prev = (getattr(window, "summary", None) or "").strip()
     narrative = decision.narrative.strip()
     narrative_updated = bool(narrative) and narrative != prev
@@ -2516,12 +2546,16 @@ def _delta(
     since: dict[str, Any] | None,
     onchain: str = "",
     size_text: str | None = None,
+    *,
+    include_events: bool = True,
 ) -> tuple[str, dict[str, Any]]:
     """
     only what changed since the last think.
 
     static coin fields live in the system prompt. this user message is live state.
     phase, a flat bag, and an empty summary are said once, then skipped.
+    include_events is for the old last-5 block. the chat path leaves that off
+    and adds only events the chat has not seen.
     """
     lines: list[str] = []
     phase = state.get("phase")
@@ -2563,19 +2597,20 @@ def _delta(
     summary = (getattr(window, "summary", None) or "").strip()
     events = list(getattr(window, "events", None) or [])
     told_empty = bool(state.get("told_summary_empty"))
-    if summary:
-        told_empty = False
-        if not _narrative_visible(events, summary):
-            lines.append(f"summary: {summary}")
-    elif not told_empty:
-        lines.append("summary: (none yet)")
-        told_empty = True
+    if include_events:
+        if summary:
+            told_empty = False
+            if not _narrative_visible(events, summary):
+                lines.append(f"summary: {summary}")
+        elif not told_empty:
+            lines.append("summary: (none yet)")
+            told_empty = True
 
-    lines.append("recent events:")
-    if not events:
-        lines.append("- (none)")
-    for ev in events:
-        lines.append(_event_line(ev))
+        lines.append("recent events:")
+        if not events:
+            lines.append("- (none)")
+        for ev in events:
+            lines.append(_event_line(ev))
     seen = {
         "told_phase": phase,
         "told_flat": True if (peek_ok and not holding) or state.get("told_flat") else False,
@@ -2595,18 +2630,52 @@ def _messages(
     since: dict[str, Any] | None = None,
     opening: str | None = None,
     onchain: str = "",
+    memory: Any = None,
+    mint: str = "",
+    llm_mode: str = "local",
 ) -> tuple[list[dict[str, str]], dict[str, Any]]:
     """
-    system prompt already has this coin's fields + phase actions.
+    system prompt first, then this coin's earlier turns, then the new look.
 
-    user message is only the live delta (mcap, onchain first look, events).
+    the system prompt is rebuilt every call so the coin card and phase rules
+    stay in front. earlier replies are the chat, not a last-5 event dump.
     """
     del opening  # coin block is already baked into `prompt`
-    delta, seen = _delta(state, peek, window, since, onchain, size_txt)
-    return [
-        {"role": "system", "content": prompt},
-        {"role": "user", "content": delta},
-    ], seen
+    from archetype.config import get_settings
+    from archetype.llm.chat_history import fit_chat, new_event_lines, prompt_budget
+
+    delta, seen = _delta(
+        state, peek, window, since, onchain, size_txt, include_events=False
+    )
+    history: list[dict[str, str]] = []
+    if memory is not None and mint:
+        try:
+            history = list(memory.chat_turns(mint) or [])
+        except Exception:  # noqa: BLE001
+            history = []
+        # narrative lives in the earlier replies once the chat has started
+        if not history:
+            summary = (getattr(window, "summary", None) or "").strip()
+            if summary:
+                delta = delta + "\nsummary: " + summary
+            elif not state.get("told_summary_empty"):
+                delta = delta + "\nsummary: (none yet)"
+                seen["told_summary_empty"] = True
+        try:
+            fresh = memory.events_since(mint, state.get("chat_event_id"))
+        except Exception:  # noqa: BLE001
+            fresh = []
+        lines, high = new_event_lines(fresh, state.get("chat_event_id"))
+        if lines:
+            delta = delta + "\n" + "\n".join(lines)
+        seen["chat_event_id"] = high
+    settings = get_settings()
+    budget = prompt_budget(
+        llm_mode,
+        int(getattr(settings, "chat_prompt_tokens_local", 3000) or 3000),
+        int(getattr(settings, "chat_prompt_tokens_cloud", 16000) or 16000),
+    )
+    return fit_chat(prompt, history, delta, budget), seen
 
 
 def _thesis_messages(

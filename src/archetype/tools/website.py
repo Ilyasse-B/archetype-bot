@@ -82,7 +82,10 @@ _AGE_NOTE = (
     "young is fine if this is the coin's own page, "
     "suspicious if it claims to be news/blog/external source"
 )
-_SCORE_NOTE = "soft signal only — take lightly; weigh with age and summary"
+_SCORE_NOTE = (
+    "urlscans score, 0 to 100, higher means more risk. "
+    "soft signal only — take lightly; weigh with age and summary"
+)
 
 
 @dataclass
@@ -498,7 +501,13 @@ def _scan_one_website(
         "domain_age_days": age_days,
         "aged_domain": aged_domain,
         "scan_verdict": (scan or {}).get("verdict"),
-        "scan_score": (scan or {}).get("score"),
+        # displayed urlscans score is the 0-100 one. analysis score is a different number.
+        "scan_score": (
+            _display_score(scan)
+            if _display_score(scan) is not None
+            else (scan or {}).get("score")
+        ),
+        "scan_score_scaled": _display_score(scan) is not None,
         "scan_confidence": (scan or {}).get("confidence"),
         "scan_reasons": _reasons_text((scan or {}).get("reasons")),
         "summary": summary,
@@ -547,14 +556,20 @@ def website_text(
 
     score = data.get("scan_score")
     if score is not None and score != "":
+        # direction stays on the number. later reads drop the longer note.
+        shown = (
+            f"{score}/100, higher is worse"
+            if data.get("scan_score_scaled")
+            else str(score)
+        )
         if explain:
-            lines.append(f"scan_score: {score} ({_SCORE_NOTE})")
+            lines.append(f"scan_score: {shown} ({_SCORE_NOTE})")
         else:
-            lines.append(f"scan_score: {score}")
+            lines.append(f"scan_score: {shown}")
 
     conf = data.get("scan_confidence")
     if conf is not None and conf != "":
-        lines.append(f"scan_confidence: {conf}")
+        lines.append(f"scan_confidence: {conf}, higher means more sure")
 
     reasons = data.get("scan_reasons")
     if reasons not in (None, ""):
@@ -679,6 +694,16 @@ def _registrable_domain(host: str) -> str:
     if last2 in _MULTI_SUFFIX and len(parts) >= 3:
         return ".".join(parts[-3:])
     return last2
+
+
+def _display_score(scan: dict[str, Any] | None) -> Any:
+    """the 0-100 score urlscans shows. none if this cache row never stored it."""
+    if not isinstance(scan, dict):
+        return None
+    score = scan.get("display_score")
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
+        return None
+    return score
 
 
 def _reasons_text(reasons: Any) -> str | None:
@@ -867,8 +892,13 @@ def _urlscans_lookup(
     analysis = payload.get("urlScansAnalysis") if isinstance(payload, dict) else None
     if not isinstance(analysis, dict):
         return None
-    urlscans_cache_put(key, analysis, ledger_path=ledger_path)
-    return analysis
+    stored = dict(analysis)
+    # the report ui prints verdict.score out of 100. keep that beside the analysis.
+    verdict = payload.get("verdict") if isinstance(payload, dict) else None
+    if isinstance(verdict, dict) and isinstance(verdict.get("score"), (int, float)):
+        stored["display_score"] = verdict.get("score")
+    urlscans_cache_put(key, stored, ledger_path=ledger_path)
+    return stored
 
 
 def _firecrawl_summary(

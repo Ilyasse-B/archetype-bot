@@ -54,7 +54,7 @@ def fetch_safety(mint: str, api_key: str = "", timeout: float = 15.0, explain: b
     supply = _supply(report)
     lines = [
         "safety:",
-        _said("score", _score(report), "rugcheck score. lower is safer", explain),
+        _said("score", _score(report), "rugcheck score, 0 to 100. 0 is best and 100 is worst", explain),
         _said("risks", _risks(report), "warnings rugcheck found. none means nothing flagged", explain),
         _said(
             "insider_networks",
@@ -144,7 +144,8 @@ def _score(report: Any) -> str:
     score = report.get("score_normalised")
     if isinstance(score, bool) or not isinstance(score, (int, float)):
         return "unavailable"
-    return _num(float(score))
+    # direction stays on the number. the model read 1/100 as a bad grade.
+    return f"{_num(float(score))}/100, lower is better"
 
 
 def _risks(report: Any) -> str:

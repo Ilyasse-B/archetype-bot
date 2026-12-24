@@ -82,6 +82,9 @@ class Settings(BaseSettings):
     cloud_catalog_path: str = ""
     cloud_request_timeout_sec: float = 60.0
     cloud_log_calls: bool = True
+    # think chat budget. local stays under the 4096 ollama window.
+    chat_prompt_tokens_local: int = 3000
+    chat_prompt_tokens_cloud: int = 16000
     # filled from ARCHETYPE_CLOUD_API_KEY. never log this.
     cloud_api_key: str = ""
 
@@ -172,6 +175,8 @@ def get_settings() -> Settings:
         "cloud_catalog_path",
         "cloud_request_timeout_sec",
         "cloud_log_calls",
+        "chat_prompt_tokens_local",
+        "chat_prompt_tokens_cloud",
         "ingest_launchlab",
         "ingest_meteora_dbc",
         "filter_floor_ratio",

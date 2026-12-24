@@ -74,7 +74,9 @@ curl -fsS -X POST http://127.0.0.1:8765/agent/loop/start
 uv run archetype migrations --follow
 ```
 
-The daemon does not start the agent loop on its own.
+The daemon does not start the agent loop on its own. It also writes a rotating log to `data/logs/daemon.log`.
+
+While `migrations --follow` is showing a coin, migration lines wait and print after that coin's thesis.
 
 Stop with:
 

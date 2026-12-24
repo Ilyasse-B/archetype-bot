@@ -15,6 +15,7 @@ import uvicorn
 
 from archetype.api import create_app
 from archetype.config import get_settings
+from archetype.daemon_log import setup_daemon_logging
 from archetype.db import init_databases
 from archetype.process import (
     already_running,
@@ -23,10 +24,6 @@ from archetype.process import (
     write_pidfile,
 )
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-)
 log = logging.getLogger("archetype.daemon")
 
 
@@ -46,6 +43,8 @@ def main() -> None:
     """boot databases then run uvicorn on localhost with clean teardown."""
     args = _parse_args()
     settings = get_settings()
+    log_path = setup_daemon_logging(settings.data_dir)
+    log.info("daemon log -> %s", log_path)
     active = settings.resolved_active_context_db()
     ledger = settings.resolved_trading_ledger_db()
     pid_path = pidfile_path(settings.data_dir)

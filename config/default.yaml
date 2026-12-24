@@ -30,6 +30,9 @@ agent_loop_enabled: false
 llm_mode: local
 cloud_request_timeout_sec: 60
 cloud_log_calls: true
+# think chat. older turns compact when the prompt would pass this.
+chat_prompt_tokens_local: 3000
+chat_prompt_tokens_cloud: 16000
 
 # wave B — helius parsed streams for launchlab + meteora dbc graduations
 ingest_launchlab: true

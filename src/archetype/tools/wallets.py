@@ -89,7 +89,8 @@ def wallets_text(read: dict[str, Any], explain: bool = False) -> str:
     avg = read.get("avg_rating")
     if count is None:
         return "wallets: unavailable"
-    avg_s = "none" if avg is None else f"{float(avg):.2f}"
+    # direction stays on the number. later reads drop the longer note.
+    avg_s = "none" if avg is None else f"{float(avg):.2f}/1, higher is better"
     lines = [
         "wallets:",
         _said(
@@ -101,7 +102,7 @@ def wallets_text(read: dict[str, Any], explain: bool = False) -> str:
         _said(
             "avg_rating",
             avg_s,
-            "the average rating of those wallets from 0-1",
+            "the average rating of those wallets, 0 to 1, higher is better",
             explain,
         ),
     ]

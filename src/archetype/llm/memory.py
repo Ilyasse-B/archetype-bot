@@ -1,7 +1,7 @@
 """
 memory for the coin the agent is on.
 
-mid-trade prompt: rolling summary + last 5 events. never the full log.
+mid-trade think: a per-coin chat. the event log is still kept for the thesis.
 on close: full history is for the thesis call only, then we write
 trade_rounds.thesis. pnl and hold time are already on that row.
 after that, drop the sliding copy.
@@ -102,6 +102,46 @@ class FocusMemory:
                 (mint,),
             ).fetchall()
         return [str(row[0]) for row in rows]
+
+    def add_chat(self, mint: str, role: str, content: str) -> None:
+        """one user look or one assistant reply for this coin's chat."""
+        mint = mint.strip()
+        role = (role or "").strip()
+        text = (content or "").strip()
+        if not mint or role not in ("user", "assistant") or not text:
+            return
+        with sqlite3.connect(self.active_path) as conn:
+            conn.execute(
+                "INSERT INTO focus_chat (mint, role, content) VALUES (?, ?, ?)",
+                (mint, role, text),
+            )
+            conn.commit()
+
+    def chat_turns(self, mint: str) -> list[dict[str, str]]:
+        """saved chat turns for this mint, oldest first."""
+        mint = mint.strip()
+        with sqlite3.connect(self.active_path) as conn:
+            rows = conn.execute(
+                "SELECT role, content FROM focus_chat WHERE mint = ? ORDER BY id ASC",
+                (mint,),
+            ).fetchall()
+        return [{"role": str(role), "content": str(content)} for role, content in rows]
+
+    def events_since(self, mint: str, seen_id: int | None) -> list[FocusEvent]:
+        """every event for this mint newer than seen_id, oldest first."""
+        mint = mint.strip()
+        last = int(seen_id or 0)
+        with sqlite3.connect(self.active_path) as conn:
+            rows = conn.execute(
+                """
+                SELECT id, source, raw_payload, timestamp
+                FROM active_context
+                WHERE entity_key = ? AND id > ?
+                ORDER BY id ASC
+                """,
+                (mint, last),
+            ).fetchall()
+        return [_event_from_row(r) for r in rows]
 
     def begin_focus(self, mint: str) -> None:
         """fresh pass on this mint — drop any old events/summary for it."""
@@ -353,6 +393,14 @@ class FocusMemory:
                 );
                 CREATE INDEX IF NOT EXISTS idx_focus_turns_mint
                     ON focus_turns(mint);
+                CREATE TABLE IF NOT EXISTS focus_chat (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    mint TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_focus_chat_mint
+                    ON focus_chat(mint);
                 """
             )
             conn.commit()
@@ -403,6 +451,7 @@ class FocusMemory:
             )
             conn.execute("DELETE FROM focus_summary WHERE mint = ?", (mint,))
             conn.execute("DELETE FROM focus_turns WHERE mint = ?", (mint,))
+            conn.execute("DELETE FROM focus_chat WHERE mint = ?", (mint,))
             conn.commit()
 
     def _prune_others(self, keep_mint: str) -> None:

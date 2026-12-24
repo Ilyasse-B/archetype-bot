@@ -31,44 +31,46 @@ _TOOL_ALIASES = {
     "ask_ai": "ai",
 }
 
-# one-line blurbs + ranks (catalogue text)
+# one-line blurbs. no rank numbers — those made safety look like the first call.
 _TOOL_LINES: dict[str, str] = {
     "metrics": (
-        "metrics - 0.5 - holders, top holders, and the last 5 minutes of trades. "
-        "Use when you want that flow data — not for market cap (mcap is already on every card)."
+        "metrics - holders, top holders, and the last 5 minutes of trades. "
+        "Useful when you want a fresh flow read. Market cap is already on every look."
     ),
     "safety": (
-        "safety - 0.8 - rug score, insider networks, locked supply, bundlers, and fees. "
+        "safety - rug score from 0 to 100, where 0 is best and 100 is worst, "
+        "plus insider networks, locked supply, bundlers, and fees. "
         "Useful before a buy, or again after a long hold, when you want a risk read."
     ),
     "dex": (
-        "dex - 0.25 - whether the coin paid for a dexscreener profile, and how many "
-        "boosts are applied. A sign the people running it care about the coin and "
-        "improves visibility and trust."
+        "dex - whether the coin paid for a dexscreener profile, and how many "
+        "boosts are active. Useful when you want to see whether the people running "
+        "it spent on visibility."
     ),
     "wallets": (
-        "wallets - 0.4 - how many tracked wallets currently hold this coin, and their "
-        "average rating (0-1, the higher better). This means other well performing "
-        "traders currently hold this coin."
+        "wallets - how many tracked wallets hold this coin, and their average rating "
+        "from 0 to 1, higher better. Useful when you want to see whether other well "
+        "performing traders currently hold it."
     ),
     "website": (
-        "website - 0.7 - when a listed site looks central to the narrative (coin website "
-        "or a site linked in an X post), call for domain age, a light legitimacy scan, "
-        "and a short page summary. If more than one website/site line is on the card, "
-        "set \"urls\" to 1-3 of those listed urls (or \"url\" for one). Only card urls."
+        "website - domain age, a light legitimacy scan, and a short page summary. "
+        "Useful when there is little context on what the coin is about, or when a "
+        "listed site needs an overview. If more than one website/site line is on the "
+        "card, set \"urls\" to 1-3 of those listed urls (or \"url\" for one). Only card urls."
     ),
     "ai": (
-        "ai - 0.5 - ask one short, specific question to learn more about what is behind "
-        "the coin: the meme, a person or event it references, recent news, a stat, or "
-        "what a term means. A web lookup answers in a few lines. It is for understanding "
-        "the narrative — do not ask it for trading advice or what to do (buy, sell, "
-        "hold, levels). Put the question in \"question\". Optional \"urls\" (1-3 "
-        "website/site lines from the card) lets it read those pages."
+        "ai - one short question about a specific thing in this coin's narrative: "
+        "the meme, a person, an event, a term, or a missing piece of context. "
+        "Useful when you want more information to build the narrative and your "
+        "understanding of what the coin is. A web lookup answers in a few lines. "
+        "Not for trading advice or what to do (buy, sell, hold, levels). Put the "
+        "question in \"question\". Optional \"urls\" (1-3 website/site lines from "
+        "the card) lets it read those pages."
     ),
 }
 
 _VAMP_LINE = (
-    "vamp - 0.9 - fed alert (not callable) when a new migrated coin looks like the "
+    "vamp - fed alert (not callable) when a new migrated coin looks like the "
     "same narrative as your coin (name/ticker/socials). evaluate it; if it is the "
     "same narrative and looks stronger, sell the current coin in focus if you are "
     "holding (or reject if you have not bought yet) and move on. if it is not "

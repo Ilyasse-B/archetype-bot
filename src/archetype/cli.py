@@ -231,6 +231,10 @@ def _follow_live(filtered: bool) -> None:
             if resp.status_code != 200:
                 console.print(f"[red]live feed failed[/red] HTTP {resp.status_code}")
                 raise typer.Exit(code=1)
+            from archetype.agent.follow_hold import FollowHold
+
+            hold = FollowHold()
+            holding_said = False
             for line in resp.iter_lines():
                 if not line or line.startswith(":"):
                     continue
@@ -251,12 +255,28 @@ def _follow_live(filtered: bool) -> None:
                 if stream == "migration":
                     mig = data.get("migration") or {}
                     if isinstance(mig, dict):
-                        _print_follow_migration(mig)
+                        ready = hold.on_migration(mig)
+                        if ready is None:
+                            if not holding_said:
+                                console.print(
+                                    "[dim]holding migration lines until this coin is finished[/dim]"
+                                )
+                                holding_said = True
+                        else:
+                            _print_follow_migration(ready)
                     continue
                 if stream == "agent":
                     ev = data.get("event") or {}
                     if isinstance(ev, dict):
+                        kind = str(ev.get("kind") or "")
+                        for held in hold.on_agent(kind):
+                            _print_follow_migration(held)
                         print_agent_event(console, ev)
+                        dumped = hold.after_agent(kind)
+                        for held in dumped:
+                            _print_follow_migration(held)
+                        if dumped or kind == "thesis":
+                            holding_said = False
     except httpx.ConnectError:
         console.print(
             f"[red]daemon not reachable at {settings.base_url}[/red]\n"
@@ -267,6 +287,11 @@ def _follow_live(filtered: bool) -> None:
         console.print(f"[red]live feed failed:[/red] {exc}")
         raise typer.Exit(code=1) from None
     except KeyboardInterrupt:
+        # dont hide filter results just because follow stopped mid-coin
+        held = getattr(hold, "held", None) if "hold" in locals() else None
+        if held:
+            for row in hold.dump():
+                _print_follow_migration(row)
         console.print("\n[dim]stopped following[/dim]")
 
 
