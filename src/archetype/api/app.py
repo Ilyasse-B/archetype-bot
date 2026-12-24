@@ -36,6 +36,7 @@ from archetype.ingest import MigrationBuffer, MigrationEvent, PumpPortalMigratio
 from archetype.ingest.helius_migrations import HeliusMigrationFeed, MigrationDeduper
 from archetype.execution import ensure_wallet
 from archetype.execution.tpsl import TpslEngine
+from archetype.interrupt import discard_interrupted
 from archetype.price.live import LivePrices
 from archetype.llm.runner import AgentLoop
 from archetype.training.watch import WatchSupervisor
@@ -203,6 +204,15 @@ def create_app(
         log.info("cleared %s pending backlog rows from the last run", dropped)
         # ensure paper wallet tables exist
         await asyncio.to_thread(ensure_wallet, ledger)
+        # a coin left mid-think is not resumed. finished coins and their watches stay.
+        discarded = await asyncio.to_thread(
+            discard_interrupted,
+            settings.data_dir,
+            ledger,
+            settings.resolved_active_context_db(),
+        )
+        if discarded:
+            log.info("discarded %s interrupted coin(s): %s", len(discarded), ", ".join(discarded))
         # one vault socket per coin. peek and tp/sl read it, they dont open another.
         live_prices = LivePrices(rpc=rpc, ledger_path=ledger)
         tpsl = TpslEngine(rpc=rpc, ledger_path=ledger, live=live_prices)
