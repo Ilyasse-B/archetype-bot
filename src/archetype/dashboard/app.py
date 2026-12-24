@@ -47,6 +47,27 @@ async def _daemon_json(base: str, path: str, timeout: float = 3.0) -> dict[str, 
     return data if isinstance(data, dict) else None
 
 
+async def _daemon_post(
+    base: str,
+    path: str,
+    body: dict[str, Any],
+    timeout: float = 8.0,
+) -> dict[str, Any] | None:
+    """post json to the local daemon. none if it is down or refuses."""
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.post(f"{base.rstrip('/')}{path}", json=body)
+    except httpx.HTTPError:
+        return None
+    if resp.status_code != 200:
+        return None
+    try:
+        data = resp.json()
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def create_dashboard_app() -> FastAPI:
     """build the dashboard. callers should bind it to localhost."""
     app = FastAPI(title="Archetype dashboard", docs_url=None, redoc_url=None)
@@ -131,22 +152,35 @@ def create_dashboard_app() -> FastAPI:
         mint = loop.get("mint")
         # the loop status has the mint. name and symbol live on the stored pass.
         card = {}
+        peek = None
         if mint:
             card = await asyncio.to_thread(
                 focus_card, settings.resolved_trading_ledger_db(), str(mint)
             )
+            # live vault mcap, and the bag mark once we hold the coin
+            peek = await _daemon_post(
+                settings.base_url,
+                "/agent/peek",
+                {"mint": str(mint)},
+                timeout=8.0,
+            )
+        holding = bool(peek and peek.get("holding"))
         return {
             "ok": True,
             "daemon_up": True,
             "agent_running": bool(loop.get("running")),
             "phase": loop.get("phase") or status.get("agent_state"),
             "mint": mint,
-            "name": card.get("name") or loop.get("name"),
-            "symbol": card.get("symbol") or loop.get("symbol"),
+            "name": card.get("name") or (peek or {}).get("name") or loop.get("name"),
+            "symbol": card.get("symbol") or (peek or {}).get("symbol") or loop.get("symbol"),
             "last_action": loop.get("last_action"),
             "last_narrative": loop.get("last_narrative"),
             "llm_mode": loop.get("llm_mode") or status.get("llm_mode"),
             "migrations_received": status.get("migrations_received"),
+            "mcap_usd": (peek or {}).get("fdv_usd"),
+            "holding": holding,
+            "position_sol": (peek or {}).get("value_sol") if holding else None,
+            "position_pnl_sol": (peek or {}).get("pnl_sol") if holding else None,
             "message": status.get("message") or "daemon up",
         }
 

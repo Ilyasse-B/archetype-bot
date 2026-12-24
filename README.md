@@ -119,7 +119,7 @@ The command opens the browser. `--no-open` leaves it closed. Stop the dashboard 
 
 The page has four views:
 
-- **Live.** Migrations as they arrive, and the coin the agent is on. This view needs the daemon.
+- **Live.** Migrations as they arrive, and the coin the agent is on. Newest agent lines stay at the top. The focused coin shows live market cap, and the position value after a buy. This view needs the daemon.
 - **History.** Every stored migration on this machine. A passed coin opens the chat and the trade or reject.
 - **Portfolio.** Paper cash in SOL, and profit or loss from closed trades over a chosen window. An open trade is listed separately.
 - **Device.** CPU, memory, disk, and whether the daemon is up.
