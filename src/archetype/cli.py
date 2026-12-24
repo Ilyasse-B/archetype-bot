@@ -907,29 +907,28 @@ def balance_reset_cmd(
     )
 
 
-@app.command("demo")
-def demo_cmd(
+@app.command("dashboard")
+def dashboard_cmd(
     open_browser: bool = typer.Option(
         True,
         "--open/--no-open",
-        help="open the viewer in a browser",
+        help="open the dashboard in a browser",
     ),
-    port: int = typer.Option(8787, help="viewer port (daemon stays on its own port)"),
+    port: int = typer.Option(8787, help="dashboard port (daemon stays on its own port)"),
 ) -> None:
     """
-    demo live viewer (separate from the trading daemon).
+    local dashboard for live status, history, portfolio, and device health.
 
-    starts a small localhost UI that can start/stop ollama, the daemon,
-    and the agent loop, and shows live migrations + agent events.
+    reads this machine's data. does not start the daemon or the agent.
     """
-    from archetype.demo import DEMO_HOST
-    from archetype.demo.app import run as run_demo
+    from archetype.dashboard import DASHBOARD_HOST
+    from archetype.dashboard.app import run as run_dashboard
 
     console.print(
-        f"[cyan]demo viewer[/cyan] http://{DEMO_HOST}:{port}/ "
-        "(daemon is separate — not served by this process)"
+        f"[cyan]dashboard[/cyan] http://{DASHBOARD_HOST}:{port}/ "
+        "(daemon is separate — start it yourself if you want the live page)"
     )
-    run_demo(host=DEMO_HOST, port=port, open_browser=open_browser)
+    run_dashboard(host=DASHBOARD_HOST, port=port, open_browser=open_browser)
 
 
 @app.command("archive-runs")

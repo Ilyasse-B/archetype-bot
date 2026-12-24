@@ -6,7 +6,7 @@ Local Solana memecoin agent. One coin at a time, paper fills only.
 
 The project is in progress.
 
-**Already built:** a LangGraph agent loop on local Ollama `llama3.2:3b` (buy, reject, wait, hold, revise TP/SL, sell, thesis), an optional cloud mode of choice, migration ingest, deterministic filters (including Solana Tracker global fees on every venue), paper trading across the supported AMMs, live peek / market-cap move since last peek, safety and Dexscreener checks, tracked wallets (KOL holder tool), OTC desks lookups, and a separate localhost demo viewer around the daemon.
+**Already built:** a LangGraph agent loop on local Ollama `llama3.2:3b` (buy, reject, wait, hold, revise TP/SL, sell, thesis), an optional cloud mode of choice, migration ingest, deterministic filters (including Solana Tracker global fees on every venue), paper trading across the supported AMMs, live peek / market-cap move since last peek, safety and Dexscreener checks, tracked wallets (KOL holder tool), OTC desks lookups, and a localhost dashboard for live status, history, portfolio, and device health.
 
 Cloud mode now also records each finished coin for later training. Searching ends after 60 seconds if the agent has not bought or rejected. After a trade, an agent reject, or that timeout, the coin is watched for 15 minutes.
 
@@ -103,17 +103,28 @@ uv run archetype buy <MINT> <SOL>
 uv run archetype sell <MINT>
 uv run archetype set-profit <MINT> <PCT>
 uv run archetype set-loss <MINT> <PCT>
-uv run archetype demo
+uv run archetype dashboard
 uv run archetype archive-runs
 ```
 
-## Demo viewer
+## Dashboard
 
-Separate localhost UI for demos / recording (not part of the daemon). Starts Ollama, the daemon, and the agent loop from the browser, and shows the focused coin plus a live agent log.
+A localhost page for looking at this machine. It is not part of the daemon, and it does not start or stop the daemon, the agent, or Ollama.
 
 ```bash
-uv run archetype demo          # http://127.0.0.1:8787/
+uv run archetype dashboard          # http://127.0.0.1:8787/
 ```
+
+The command opens the browser. `--no-open` leaves it closed. Stop the dashboard with Ctrl+C when you are done looking.
+
+The page has four views:
+
+- **Live.** Migrations as they arrive, and the coin the agent is on. This view needs the daemon.
+- **History.** Every stored migration on this machine. A passed coin opens the chat and the trade or reject.
+- **Portfolio.** Paper cash in SOL, and profit or loss from closed trades over a chosen window. An open trade is listed separately.
+- **Device.** CPU, memory, disk, and whether the daemon is up.
+
+History, portfolio, and device health still work from saved data when the daemon is down.
 
 ## Tools
 

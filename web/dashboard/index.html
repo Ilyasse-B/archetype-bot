@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Archetype</title>
+  <style>
+    :root {
+      --bg: #f6f7f8;
+      --card: #ffffff;
+      --line: #e3e6ea;
+      --text: #1c2128;
+      --muted: #5c6770;
+      --accent: #1f6feb;
+      --bad: #b42318;
+      --good: #0f7b3a;
+      --fail: #f4f5f6;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 15px;
+      line-height: 1.45;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      padding: 14px 22px;
+      background: var(--card);
+      border-bottom: 1px solid var(--line);
+      position: sticky;
+      top: 0;
+      z-index: 2;
+    }
+    header strong { font-size: 16px; }
+    nav { display: flex; gap: 6px; }
+    nav button {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      padding: 6px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      font: inherit;
+    }
+    nav button.on { background: #eef4ff; color: var(--accent); }
+    main { max-width: 980px; margin: 0 auto; padding: 18px 16px 40px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 14px 16px;
+      margin-bottom: 12px;
+    }
+    h1 { font-size: 20px; margin: 0 0 12px; font-weight: 650; }
+    h2 { font-size: 15px; margin: 0 0 8px; }
+    .muted { color: var(--muted); }
+    .filters { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
+    .filters button, .windows button {
+      border: 1px solid var(--line);
+      background: #fff;
+      border-radius: 999px;
+      padding: 4px 10px;
+      cursor: pointer;
+      font: inherit;
+      color: var(--muted);
+    }
+    .filters button.on, .windows button.on { border-color: var(--accent); color: var(--accent); }
+    table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; font-size: 13px; }
+    td { overflow-wrap: anywhere; }
+    tr.click { cursor: pointer; }
+    tr.click:hover { background: #f7faff; }
+    .fail { color: var(--muted); font-size: 13px; }
+    .pass { font-weight: 600; }
+    .good { color: var(--good); }
+    .bad { color: var(--bad); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; overflow-wrap: anywhere; }
+    .live-fail {
+      background: var(--fail);
+      color: var(--muted);
+      font-size: 12px;
+      padding: 4px 8px;
+      border-radius: 6px;
+      margin: 3px 0;
+      overflow-wrap: anywhere;
+    }
+    .live-pass {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 8px 10px;
+      margin: 6px 0;
+    }
+    .chat { display: flex; flex-direction: column; gap: 8px; }
+    .bubble {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 8px 10px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .bubble.agent { background: #f8fbff; }
+    details { margin-top: 6px; }
+    summary { cursor: pointer; color: var(--muted); }
+    .stat { font-size: 28px; font-weight: 650; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+    .facts { display: grid; grid-template-columns: 140px 1fr; gap: 4px 10px; margin: 8px 0; }
+    .facts div:nth-child(odd) { color: var(--muted); }
+    .back { border: 0; background: transparent; color: var(--accent); cursor: pointer; font: inherit; padding: 0; margin-bottom: 10px; }
+    .empty { color: var(--muted); padding: 8px 0; }
+    .tag { display: inline-block; font-size: 12px; color: var(--muted); margin-right: 6px; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>Archetype</strong>
+    <nav>
+      <button data-page="live">Live</button>
+      <button data-page="history">History</button>
+      <button data-page="portfolio">Portfolio</button>
+      <button data-page="device">Device</button>
+    </nav>
+  </header>
+  <main id="app"></main>
+  <script>
+    const app = document.getElementById("app");
+    let liveSource = null;
+    let liveTimer = null;
+    let deviceTimer = null;
+    let historyCache = [];
+    let historyFilter = "all";
+    let portfolioWindow = "all";
+
+    function $(html) { app.innerHTML = html; }
+    function esc(value) {
+      return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[ch]));
+    }
+    function when(iso) {
+      if (!iso) return "";
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return iso;
+      return d.toLocaleString("en-GB", { timeZone: "Europe/London" });
+    }
+    function sol(value) {
+      if (value === null || value === undefined || value === "") return "—";
+      const n = Number(value);
+      if (Number.isNaN(n)) return "—";
+      const sign = n > 0 ? "+" : "";
+      return sign + n.toFixed(4) + " SOL";
+    }
+    function pct(value) {
+      if (value === null || value === undefined || value === "") return "—";
+      const n = Number(value);
+      if (Number.isNaN(n)) return "—";
+      return n.toFixed(1) + "%";
+    }
+    function usd(value) {
+      const n = Number(value);
+      if (!Number.isFinite(n)) return "";
+      return "$" + Math.round(n).toLocaleString("en-GB");
+    }
+    function bytes(n) {
+      if (n === null || n === undefined) return "—";
+      const units = ["B", "KB", "MB", "GB"];
+      let v = Number(n);
+      let i = 0;
+      while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
+      return v.toFixed(i === 0 ? 0 : 1) + " " + units[i];
+    }
+    function pnlClass(n) {
+      const v = Number(n);
+      if (Number.isNaN(v) || v === 0) return "";
+      return v > 0 ? "good" : "bad";
+    }
+    async function getJson(url) {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(await res.text());
+      return res.json();
+    }
+    function setNav(page) {
+      document.querySelectorAll("nav button").forEach((btn) => {
+        btn.classList.toggle("on", btn.dataset.page === page);
+      });
+    }
+    function stopTimers() {
+      if (liveSource) { liveSource.close(); liveSource = null; }
+      if (liveTimer) { clearInterval(liveTimer); liveTimer = null; }
+      if (deviceTimer) { clearInterval(deviceTimer); deviceTimer = null; }
+    }
+    function parseReply(text) {
+      if (!text) return null;
+      try {
+        const data = JSON.parse(text);
+        return data && typeof data === "object" ? data : null;
+      } catch (err) {
+        return null;
+      }
+    }
+    function replyHtml(text) {
+      const data = parseReply(text);
+      if (!data) return "<div>" + esc(text || "") + "</div>";
+      const bits = [];
+      const head = [data.action, data.tool].filter(Boolean).join(" · ");
+      if (head) bits.push("<div><strong>" + esc(head) + "</strong></div>");
+      if (data.narrative) bits.push("<div>" + esc(data.narrative) + "</div>");
+      if (data.reasoning && data.reasoning !== data.narrative) bits.push("<div class='muted'>" + esc(data.reasoning) + "</div>");
+      if (data.thesis) bits.push("<div>" + esc(data.thesis) + "</div>");
+      const levels = [];
+      if (data.profit_pct != null) levels.push("tp " + esc(data.profit_pct) + "%");
+      if (data.loss_pct != null) levels.push("sl " + esc(data.loss_pct) + "%");
+      if (data.rating != null) levels.push("rating " + esc(data.rating));
+      if (levels.length) bits.push("<div class='muted'>" + levels.join(" · ") + "</div>");
+      if (data.rating_reasoning) bits.push("<div class='muted'>" + esc(data.rating_reasoning) + "</div>");
+      bits.push("<details><summary>Raw reply</summary><div class='mono'>" + esc(JSON.stringify(data, null, 2)) + "</div></details>");
+      return bits.join("");
+    }
+    function eventLine(ev) {
+      const kind = ev.kind || "event";
+      const head = [kind, ev.action, ev.tool].filter(Boolean).join(" · ");
+      const text = ev.narrative || ev.reasoning || ev.thesis || ev.text || ev.error || ev.question || "";
+      return { kind: head, text: text };
+    }
+
+    function route() {
+      stopTimers();
+      const hash = location.hash.replace(/^#/, "") || "live";
+      if (hash.startsWith("history/")) return showHistoryDetail(hash.slice("history/".length));
+      if (hash === "history") return showHistory();
+      if (hash === "portfolio") return showPortfolio();
+      if (hash === "device") return showDevice();
+      return showLive();
+    }
+
+    async function showLive() {
+      setNav("live");
+      $("<h1>Live</h1><div class='card' id='live-status'>Checking daemon…</div><div class='card' id='focus'><div class='empty'>No coin in focus.</div></div><div class='card'><h2>Migrations</h2><div id='migs'><div class='empty'>Waiting for migrations.</div></div></div>");
+      const statusEl = document.getElementById("live-status");
+      const focusEl = document.getElementById("focus");
+      const migs = document.getElementById("migs");
+      let sawMig = false;
+      let focusMint = "";
+      const chat = [];
+
+      function renderFocus(st) {
+        const title = esc(st.symbol || st.name || st.mint || "coin");
+        const lines = chat.map((ev) => {
+          return "<div class='bubble agent'><div class='muted'>" + esc(ev.kind) + "</div>" + esc(ev.text) + "</div>";
+        }).join("");
+        focusEl.innerHTML = "<h2>" + title + "</h2><div>" + esc(st.name && st.symbol ? st.name : "") + "</div><div class='mono muted'>" + esc(st.mint || "") + "</div><div class='muted'>" + esc(st.phase || "") + (st.last_action ? " · " + esc(st.last_action) : "") + "</div>" + (st.last_narrative ? "<p>" + esc(st.last_narrative) + "</p>" : "") + "<div class='chat' style='margin-top:8px'>" + (lines || "<div class='empty'>Waiting for the next agent line.</div>") + "</div>";
+      }
+
+      function connectLive() {
+        if (liveSource) return;
+        liveSource = new EventSource("/api/live");
+        liveSource.onmessage = (msg) => {
+          let data;
+          try { data = JSON.parse(msg.data); } catch (err) { return; }
+          if (data.stream === "migration") {
+            const mig = data.migration || {};
+            if (mig.filter_passed !== true && mig.filter_passed !== false) return;
+            if (!sawMig) { migs.innerHTML = ""; sawMig = true; }
+            if (mig.filter_passed === true) {
+              migs.insertAdjacentHTML("afterbegin", "<div class='live-pass'><div class='pass'>" + esc(mig.symbol || mig.name || "passed") + "</div><div>" + esc(mig.name || "") + "</div><div class='mono muted'>" + esc(mig.mint || mig.coin_mint || "") + "</div></div>");
+            } else {
+              const reason = (mig.filter_reasons || []).join("; ") || "failed";
+              migs.insertAdjacentHTML("afterbegin", "<div class='live-fail'>" + esc(mig.mint || mig.coin_mint || "") + " · " + esc(reason) + "</div>");
+            }
+            while (migs.children.length > 40) migs.removeChild(migs.lastChild);
+          } else if (data.stream === "agent") {
+            const ev = data.event || {};
+            if (focusMint && ev.mint && ev.mint !== focusMint) return;
+            chat.push(eventLine(ev));
+            renderFocus({ mint: focusMint, symbol: ev.symbol, name: ev.name, phase: "", last_action: ev.action || ev.kind });
+          }
+        };
+      }
+
+      async function refreshStatus() {
+        try {
+          const st = await getJson("/api/live/status");
+          if (!st.daemon_up) {
+            if (liveSource) { liveSource.close(); liveSource = null; }
+            statusEl.innerHTML = "<strong>Daemon is down.</strong> <span class='muted'>History and portfolio still work from saved data. Live needs the daemon.</span>";
+            focusEl.innerHTML = "<div class='empty'>No live coin while the daemon is down.</div>";
+            if (!sawMig) migs.innerHTML = "<div class='empty'>Live migrations appear here when the daemon is running.</div>";
+            return st;
+          }
+          const agent = st.agent_running ? "agent running" : "agent stopped";
+          statusEl.innerHTML = "<strong>Daemon up</strong> · " + esc(agent) + " · " + esc(st.phase || "idle") + (st.llm_mode ? " · " + esc(st.llm_mode) : "");
+          if (st.mint) {
+            if (st.mint !== focusMint) {
+              focusMint = st.mint;
+              chat.length = 0;
+              try {
+                const boot = await getJson("/api/live/events?after_id=0");
+                (boot.events || []).forEach((ev) => {
+                  if (!ev.mint || ev.mint === focusMint) chat.push(eventLine(ev));
+                });
+              } catch (err) {}
+            }
+            renderFocus(st);
+          } else {
+            focusMint = "";
+            chat.length = 0;
+            focusEl.innerHTML = "<div class='empty'>No coin in focus.</div>";
+          }
+          connectLive();
+          return st;
+        } catch (err) {
+          statusEl.textContent = "Could not read live status.";
+          return null;
+        }
+      }
+
+      await refreshStatus();
+      liveTimer = setInterval(refreshStatus, 2000);
+    }
+
+    async function showHistory() {
+      setNav("history");
+      $("<h1>History</h1><div class='muted' id='hist-count'></div><div class='filters'><button data-f='all'>All</button><button data-f='passed'>Passed</button><button data-f='failed'>Failed</button></div><div class='card' id='hist'>Loading…</div>");
+      document.querySelectorAll(".filters button").forEach((btn) => {
+        btn.classList.toggle("on", btn.dataset.f === historyFilter);
+        btn.onclick = () => {
+          historyFilter = btn.dataset.f;
+          document.querySelectorAll(".filters button").forEach((b) => b.classList.toggle("on", b === btn));
+          renderHistory();
+        };
+      });
+      try {
+        const data = await getJson("/api/history");
+        historyCache = data.items || [];
+        renderHistory();
+      } catch (err) {
+        document.getElementById("hist").textContent = "Could not load history.";
+      }
+    }
+
+    function renderHistory() {
+      const box = document.getElementById("hist");
+      const items = historyCache.filter((item) => historyFilter === "all" || item.kind === historyFilter);
+      const passed = historyCache.filter((item) => item.kind === "passed").length;
+      const failed = historyCache.filter((item) => item.kind === "failed").length;
+      const count = document.getElementById("hist-count");
+      if (count) count.textContent = historyCache.length + " stored · " + passed + " passed · " + failed + " failed";
+      if (!items.length) {
+        box.innerHTML = "<div class='empty'>No migrations stored on this machine.</div>";
+        return;
+      }
+      const rows = items.map((item) => {
+        if (item.kind === "failed") {
+          return "<tr class='fail'><td>" + esc(when(item.time)) + "</td><td><span class='tag'>failed</span><div class='mono'>" + esc(item.mint) + "</div><div>" + esc(item.reason || "") + "</div></td><td>failed</td></tr>";
+        }
+        const outcome = item.outcome || "";
+        const pnl = item.pnl_sol === null || item.pnl_sol === undefined ? "" : " · " + sol(item.pnl_sol);
+        return "<tr class='click' data-id='" + esc(item.id) + "'><td>" + esc(when(item.time)) + "</td><td><div class='pass'>" + esc(item.symbol || "passed") + "</div><div>" + esc(item.name || "") + "</div><div class='mono muted'>" + esc(item.mint) + "</div></td><td>" + esc(outcome) + "<div class='" + pnlClass(item.pnl_sol) + "'>" + esc(pnl.replace(/^ · /, "")) + "</div></td></tr>";
+      }).join("");
+      box.innerHTML = "<table><colgroup><col style='width:170px'><col><col style='width:150px'></colgroup><thead><tr><th>Time</th><th>Migration</th><th>Result</th></tr></thead><tbody>" + rows + "</tbody></table>";
+      box.querySelectorAll("tr.click").forEach((tr) => {
+        tr.onclick = () => { location.hash = "history/" + tr.dataset.id; };
+      });
+    }
+
+    function fact(label, value) {
+      if (value === null || value === undefined || value === "") return "";
+      return "<div>" + esc(label) + "</div><div>" + value + "</div>";
+    }
+
+    async function showHistoryDetail(id) {
+      setNav("history");
+      $("<button class='back' id='back'>Back to history</button><div class='card'>Loading…</div>");
+      document.getElementById("back").onclick = () => { location.hash = "history"; };
+      try {
+        const data = await getJson("/api/history/" + encodeURIComponent(id));
+        const card = data.card || {};
+        let facts = "<div class='facts'>";
+        const venue = [...new Set([card.venue, card.launchpad].filter(Boolean))].join(" · ");
+        facts += fact("Venue", esc(venue));
+        facts += fact("Market cap", esc(usd(card.market_cap_usd || card.migration_mcap_usd)));
+        facts += fact("Pool", card.pool_sol_at_migrate != null ? esc(Number(card.pool_sol_at_migrate).toFixed(3) + " SOL") : "");
+        facts += fact("X", card.twitter ? esc(card.twitter) : "");
+        facts += fact("Website", card.website ? esc(card.website) : "");
+        facts += "</div>";
+        if (card.description) facts += "<p>" + esc(card.description) + "</p>";
+        if (data.trade) {
+          const t = data.trade;
+          facts += "<div class='facts'>";
+          facts += fact("Trade", esc(t.exit_reason || t.status || ""));
+          facts += fact("PnL", "<span class='" + pnlClass(t.pnl_sol) + "'>" + sol(t.pnl_sol) + (t.pnl_pct != null ? " · " + pct(t.pnl_pct) : "") + "</span>");
+          facts += fact("Held", t.time_held_seconds != null ? esc(t.time_held_seconds + "s") : "");
+          facts += fact("Size", t.bought_sol != null ? esc(Number(t.bought_sol).toFixed(4) + " SOL bought, " + Number(t.sold_sol || 0).toFixed(4) + " SOL sold") : "");
+          facts += fact("Levels", (t.tp != null || t.sl != null) ? esc("tp " + (t.tp ?? "—") + "% · sl " + (t.sl ?? "—") + "%") : "");
+          facts += fact("Rating", t.rating_final != null || t.rating_initial != null ? esc(String(t.rating_final ?? t.rating_initial)) : "");
+          facts += "</div>";
+        } else if (data.reject) {
+          facts += "<p>Reject · " + esc(data.reject.reject_kind || "") + (data.reject.rating != null ? " · rating " + esc(data.reject.rating) : "") + "</p>";
+          if (data.reject.reasoning) facts += "<p>" + esc(data.reject.reasoning) + "</p>";
+        } else {
+          facts += "<p class='muted'>No trade or reject row for this pass.</p>";
+        }
+        const fills = (data.fills || []).map((fill) => "<div class='muted'>" + esc(fill.side || "") + " · " + esc(fill.sol != null ? Number(fill.sol).toFixed(4) + " SOL" : "") + " · " + esc(when(fill.timestamp)) + "</div>").join("");
+        let chatHtml = "";
+        if (data.chat && data.chat.length) {
+          chatHtml = data.chat.map((turn) => {
+            const label = [turn.kind || "call", turn.step != null ? "step " + turn.step : "", turn.phase || ""].filter(Boolean).join(" · ");
+            return "<div class='bubble'><div class='muted'>" + esc(label) + "</div>" +
+              (turn.user ? "<details><summary>Look</summary><div>" + esc(turn.user) + "</div></details>" : "") +
+              "<div class='bubble agent' style='margin-top:6px'>" + replyHtml(turn.assistant || "") + "</div>" +
+              (turn.system ? "<details><summary>System prompt</summary><div>" + esc(turn.system) + "</div></details>" : "") +
+              "</div>";
+          }).join("");
+        } else if (data.transcript) {
+          chatHtml = "<div class='bubble'>" + esc(data.transcript) + "</div>";
+        } else {
+          chatHtml = "<div class='empty'>The agent did not leave a chat for this coin.</div>";
+        }
+        let watch = "";
+        if (data.watch) {
+          const w = data.watch;
+          watch = "<div class='card'><h2>After close</h2><div class='facts'>" +
+            fact("Peak", esc(pct(w.peak_profit_pct))) +
+            fact("Trough", esc(pct(w.trough_profit_pct))) +
+            fact("Ended", esc(w.end_reason || w.status || "")) +
+            "</div></div>";
+        }
+        app.innerHTML = "<button class='back' id='back'>Back to history</button>" +
+          "<div class='card'><h1>" + esc(card.symbol || card.name || data.mint) + "</h1>" +
+          "<div>" + esc(card.name || "") + "</div><div class='mono muted'>" + esc(data.mint) + "</div>" +
+          "<p class='muted'>" + esc(when(data.time)) + "</p>" +
+          facts +
+          (fills ? "<h2>Fills</h2>" + fills : "") +
+          (data.thesis ? "<h2>Thesis</h2><p>" + esc(data.thesis) + "</p>" : "") +
+          "</div>" + watch +
+          "<div class='card'><h2>Chat</h2><div class='chat'>" + chatHtml + "</div></div>";
+        document.getElementById("back").onclick = () => { location.hash = "history"; };
+      } catch (err) {
+        app.innerHTML = "<button class='back' id='back'>Back to history</button><div class='card'>Could not open that coin.</div>";
+        document.getElementById("back").onclick = () => { location.hash = "history"; };
+      }
+    }
+
+    async function showPortfolio() {
+      setNav("portfolio");
+      const windows = [["hour", "Past hour"], ["6h", "6 hours"], ["12h", "12 hours"], ["day", "Past day"], ["all", "All time"]];
+      $("<h1>Portfolio</h1><div class='windows filters'>" + windows.map(([id, label]) => "<button data-w='" + id + "'" + (id === portfolioWindow ? " class='on'" : "") + ">" + label + "</button>").join("") + "</div><div id='port'>Loading…</div>");
+      document.querySelectorAll(".windows button").forEach((btn) => {
+        btn.onclick = () => { portfolioWindow = btn.dataset.w; showPortfolio(); };
+      });
+      try {
+        const data = await getJson("/api/portfolio?window=" + encodeURIComponent(portfolioWindow));
+        const closed = (data.closed || []).map((row) => "<tr><td>" + esc(when(row.closed_at)) + "</td><td>" + esc(row.symbol || row.name || "") + "</td><td>" + esc(row.exit_reason || "") + "</td><td class='" + pnlClass(row.pnl_sol) + "'>" + sol(row.pnl_sol) + "</td></tr>").join("");
+        const open = (data.open || []).map((row) => {
+          const mark = data.marks_available && row.pnl_sol !== undefined ? " · " + sol(row.pnl_sol) : "";
+          return "<tr><td>" + esc(row.symbol || row.name || "") + "</td><td class='mono'>" + esc(row.mint) + "</td><td>" + esc(row.cost_sol ?? "—") + " SOL" + esc(mark) + "</td></tr>";
+        }).join("");
+        document.getElementById("port").innerHTML =
+          "<div class='grid'><div class='card'><div class='muted'>Cash</div><div class='stat'>" + (data.cash_sol == null ? "—" : Number(data.cash_sol).toFixed(4)) + " SOL</div></div>" +
+          "<div class='card'><div class='muted'>Closed trades, this window</div><div class='stat " + pnlClass(data.closed_pnl_sol) + "'>" + sol(data.closed_pnl_sol) + "</div><div class='muted'>" + esc(data.closed_count) + " trades</div></div></div>" +
+          "<div class='card'><h2>Closed trades</h2>" + (closed ? "<table><thead><tr><th>Closed</th><th>Coin</th><th>Exit</th><th>PnL</th></tr></thead><tbody>" + closed + "</tbody></table>" : "<div class='empty'>No closed trades in this window.</div>") + "</div>" +
+          "<div class='card'><h2>Open trades</h2>" + (open ? "<table><thead><tr><th>Coin</th><th>Mint</th><th>Size</th></tr></thead><tbody>" + open + "</tbody></table>" : "<div class='empty'>No open trade.</div>") +
+          (data.open && data.open.length && !data.marks_available ? "<p class='muted'>Live mark unavailable while the daemon is down.</p>" : "") + "</div>";
+      } catch (err) {
+        document.getElementById("port").textContent = "Could not load portfolio.";
+      }
+    }
+
+    async function showDevice() {
+      setNav("device");
+      $("<h1>Device</h1><div id='dev'>Loading…</div>");
+      async function tick() {
+        try {
+          const d = await getJson("/api/device");
+          const ramPct = d.ram.total_bytes ? Math.round(100 * d.ram.used_bytes / d.ram.total_bytes) : 0;
+          const diskPct = d.disk.total_bytes ? Math.round(100 * d.disk.used_bytes / d.disk.total_bytes) : 0;
+          const hours = Math.floor(d.uptime_seconds / 3600);
+          const mins = Math.floor((d.uptime_seconds % 3600) / 60);
+          const swap = d.swap.total_bytes ? (bytes(d.swap.used_bytes) + " of " + bytes(d.swap.total_bytes)) : "none";
+          document.getElementById("dev").innerHTML =
+            "<div class='grid'>" +
+            "<div class='card'><div class='muted'>CPU</div><div class='stat'>" + (d.cpu_percent == null ? "…" : d.cpu_percent + "%") + "</div></div>" +
+            "<div class='card'><div class='muted'>RAM</div><div class='stat'>" + ramPct + "%</div><div class='muted'>" + bytes(d.ram.used_bytes) + " of " + bytes(d.ram.total_bytes) + "</div></div>" +
+            "<div class='card'><div class='muted'>Disk</div><div class='stat'>" + diskPct + "%</div><div class='muted'>" + bytes(d.disk.free_bytes) + " free</div></div>" +
+            "<div class='card'><div class='muted'>Swap</div><div class='stat'>" + (d.swap.total_bytes ? bytes(d.swap.used_bytes) : "none") + "</div><div class='muted'>" + esc(swap) + "</div></div>" +
+            "</div>" +
+            "<div class='card'><p>Load " + esc(d.load["1"]) + " · " + esc(d.load["5"]) + " · " + esc(d.load["15"]) + "</p>" +
+            "<p>Up " + hours + "h " + mins + "m</p>" +
+            "<p>Daemon " + (d.daemon_up ? "up" : "down") + (d.daemon_rss_bytes ? " · " + bytes(d.daemon_rss_bytes) : "") + "</p></div>";
+        } catch (err) {
+          document.getElementById("dev").textContent = "Could not read device health.";
+        }
+      }
+      await tick();
+      deviceTimer = setInterval(tick, 2000);
+    }
+
+    document.querySelectorAll("nav button").forEach((btn) => {
+      btn.onclick = () => { location.hash = btn.dataset.page; };
+    });
+    window.addEventListener("hashchange", route);
+    route();
+  </script>
+</body>
+</html>
