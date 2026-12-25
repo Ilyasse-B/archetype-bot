@@ -119,25 +119,32 @@ def buy_block(
 
 
 def levels_line(
-    coin: dict[str, Any] | None, settings: Any, sol_usd: Any = None
+    coin: dict[str, Any] | None,
+    settings: Any,
+    sol_usd: Any = None,
+    ratio: float | None = None,
 ) -> str | None:
-    """card line spelling out this coin's own buy levels in usd. None when M is unknown."""
+    """
+    searching card line: this coin's buy floor, and the sol size for the current band.
+
+    under the floor, only the floor is shown. None when M is unknown.
+    """
     lv = usd_levels(coin, settings, sol_usd)
     if lv is None:
         return None
-    return (
-        f"buy_levels_usd: buy floor ${lv['buy_floor']:,.0f}; "
-        f"{settings.buy_sol_small:g} SOL from the floor, "
-        f"{settings.buy_sol_mid:g} SOL from ${lv['buy_mid']:,.0f}, "
-        f"{settings.buy_sol_large:g} SOL from ${lv['buy_large']:,.0f} — "
-        "market cap levels for this coin. under the floor you can watch it but not buy it"
-    )
+    note = "you cant buy below the buy floor market cap, your buy amount is set in SOL"
+    floor = f"buy floor ${lv['buy_floor']:,.0f}"
+    # under the floor a buy cannot go through, so leave the sol amount off
+    if ratio is not None and ratio < float(settings.buy_floor_ratio):
+        return f"buy_level: {floor} - {note}"
+    sol = settings.buy_sol_for_ratio(ratio)
+    return f"buy_level: {floor}, buy amount {sol:g} SOL - {note}"
 
 
 # shown with the live mcap while searching, so an earlier wait reason is easier to recheck
 LIVE_BUY_NOTE = (
-    "live now: mcap_usd and required_buy_sol are the current values for this look. "
-    "a reason from an earlier look can be out of date if market cap has moved."
+    "The mcap_usd is the current live value for this look and any values you see "
+    "from earlier looks are now out of date."
 )
 
 
@@ -175,7 +182,7 @@ def size_line(
         return None
     if ratio < float(settings.buy_floor_ratio):
         return (
-            "required_buy_sol: none — a buy would be refused on this look. "
+            "a buy will be refused on this look. "
             + _floor_compare(mcap_usd, coin, settings, sol_usd, under=True)
         )
     return (

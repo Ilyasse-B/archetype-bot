@@ -27,6 +27,14 @@ from archetype.llm.choices import decision_format, decision_from_message
 from archetype.llm.client import exc_text
 from archetype.llm.cloud_errors import CloudUnavailable
 from archetype.llm.coin_prompt import assemble_trader_prompt, render_coin_block
+from archetype.llm.live_prompt import (
+    assemble_messages,
+    card_without_buy_level,
+    holding_should_call,
+    last_tool_called,
+    live_history,
+    reminder_prompt,
+)
 from archetype.llm.decision import (
     DecisionInvalid,
     ThinkDecision,
@@ -79,8 +87,10 @@ _FREE_ACTIONS = frozenset({"reject", "hold", "buy"})
 _LOCKED_ACTIONS = frozenset({"hold", "sell", "revise_tpsl"})
 # wall clock from focus start. no buy or reject by then closes the coin.
 _SEARCH_LIMIT_SEC = 60.0
-# bare wait / bare hold — watch price without a tool
+# bare wait while searching — watch price without a tool
 _PURE_WAIT_SEC = 10.0
+# holding checks every 15s. a quiet move inside 5% skips the model until 45s.
+_HOLD_WAIT_SEC = 15.0
 _SEARCH_TIMEOUT_REASON = "no buy or reject within 60 seconds"
 # actions that end the focus — tool would have no next think
 _TERMINAL_ACTIONS = frozenset({"reject", "sell"})
@@ -123,6 +133,8 @@ class LoopState(TypedDict, total=False):
     session_id: str | None
     # wall clock when searching started
     search_started_at: float | None
+    # last time the model was actually called on this coin
+    last_model_at: float | None
     # agent / search_timeout / timeout / system / handoff / human
     reject_kind: str | None
 
@@ -326,11 +338,9 @@ def _rewrite_opening_website(deps: LoopDeps, mint: str, coin: dict[str, Any]) ->
     site = showable_website(coin)
     insert: list[str] = []
     if shown:
-        insert.append(
-            f"socials: {', '.join(shown)} — linked socials we found"
-        )
+        insert.append(f"socials: {', '.join(shown)}")
     if site:
-        insert.append(f"website: {site} — project website linked in metadata")
+        insert.append(f"website: {site} - project website")
 
     out: list[str] = []
     placed = False
@@ -1298,6 +1308,7 @@ async def _pop(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
         "route": "think",
         "session_id": session_id,
         "search_started_at": search_started_at,
+        "last_model_at": None,
         "reject_kind": None,
         **_RATING_RESET,
     }
@@ -1383,35 +1394,78 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
                 state = {**state, "coin": coin}
         is_otc = bool(isinstance(coin, dict) and coin.get("otc"))
         snapshot = await asyncio.to_thread(_coin_snapshot, mint, deps, is_otc)
+        # buy_level is only for searching. holding card leaves it off.
+        card_levels = None
+        if phase != "locked":
+            card_levels = levels_line(
+                coin, settings, sol_usd_now, live_ratio(price_now, coin)
+            )
         opening = render_coin_block(
             mint=mint,
             coin=coin if isinstance(coin, dict) else None,
-            levels=levels_line(coin, settings, sol_usd_now),
+            levels=card_levels,
             snapshot=snapshot,
         )
         if mint:
             deps.memory.set_opening(mint, opening)
         onchain = await asyncio.to_thread(_onchain_metrics, mint, True)
     allowed = _allowed_tools(deps, coin if isinstance(coin, dict) else None)
-    system_prompt = prompt_for_phase(
-        deps.prompt, phase, coin_block=opening, allowed_tools=allowed
+    card = opening
+    if phase == "locked":
+        card = card_without_buy_level(opening)
+    full_prompt = prompt_for_phase(
+        deps.prompt, phase, coin_block=card, allowed_tools=allowed
     )
-    messages, seen = _messages(
-        system_prompt,
+    history: list[dict[str, str]] = []
+    if mint:
+        try:
+            history = list(deps.memory.chat_turns(mint) or [])
+        except Exception:  # noqa: BLE001
+            history = []
+    # first call of the coin keeps the full prompt. later calls get a reminder.
+    live_prompt = full_prompt
+    messages, train_messages, seen, latest_look = _messages(
+        live_prompt,
         state,
         peek,
         window,
         size_txt=size_txt,
         since=since,
-        opening=opening,
+        opening=card,
         onchain=onchain,
         memory=deps.memory,
         mint=mint,
         llm_mode=deps.llm_mode,
+        full_prompt=full_prompt,
     )
+    if history:
+        coin_d = coin if isinstance(coin, dict) else {}
+        live_prompt = reminder_prompt(
+            phase=phase,
+            name=str(coin_d.get("name") or ""),
+            symbol=str(coin_d.get("symbol") or ""),
+            rating=state.get("rating"),
+            allowed_tools=allowed,
+            latest_look=latest_look,
+            last_tool=last_tool_called(history),
+        )
+        messages, train_messages, seen, latest_look = _messages(
+            live_prompt,
+            state,
+            peek,
+            window,
+            size_txt=size_txt,
+            since=since,
+            opening=card,
+            onchain=onchain,
+            memory=deps.memory,
+            mint=mint,
+            llm_mode=deps.llm_mode,
+            full_prompt=full_prompt,
+        )
     steps = int(state.get("steps") or 0) + 1
-    # clear bare-wait override unless this think sets it again
-    deps.next_delay_sec = None
+    # holding waits 15s. searching keeps the old gaps unless a bare wait sets 10s.
+    deps.next_delay_sec = _HOLD_WAIT_SEC if phase == "locked" else None
     # vamp in the recent-events window → tighten reasoning in the grammar
     after_vamp = any(getattr(ev, "kind", "") == "vamp" for ev in (window.events or []))
     # vamp interrupt mid-prepare: clear and stop so the next tick rethinks
@@ -1422,6 +1476,27 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
     if _bag_flat(deps, phase, mint):
         log.info("FLAT %s — sold while preparing the think, writing thesis", mint)
         return {"route": "close"}
+    if phase == "locked":
+        last_at = state.get("last_model_at")
+        gap = (now - float(last_at)) if isinstance(last_at, (int, float)) else None
+        pct = since.get("since_last_pct") if isinstance(since, dict) else None
+        first_holding = state.get("told_phase") != "locked"
+        if not holding_should_call(
+            first_holding=first_holding,
+            last_error=state.get("last_error"),
+            latest_look=latest_look,
+            last_tool=last_tool_called(history),
+            since_pct=float(pct) if isinstance(pct, (int, float)) else None,
+            seconds_since_model=gap,
+        ):
+            log.info("HOLD QUIET %s — price inside 5%%, skipping the model", mint)
+            # skipped look still becomes the previous look for the next check
+            quiet = {
+                "route": "stop",
+                "last_action": "hold_quiet",
+                "told_phase": "locked",
+            }
+            return _with_peek(quiet, peek_state)
     reply = ""
     # nothing rated yet this focus → both rating fields are required on this reply
     first_turn = state.get("rating") is None
@@ -1437,6 +1512,7 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
                 )
             )
         msg, aborted = await _call_model(chat, messages, deps.abort)
+        seen["last_model_at"] = time.time()
         if aborted and _abort_is(deps, "vamp"):
             log.info("VAMP interrupt %s — rethink with alert in events", mint)
             _clear_abort(deps)
@@ -1561,7 +1637,7 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
     if tool_name and action in (None, "hold"):
         burn_look = action == "hold"
         _note_parse(chat, "accepted")
-        _remember_call(deps, "think", steps, phase, messages, reply)
+        _remember_call(deps, "think", steps, phase, train_messages, reply)
         return await _run_agent_tool(
             deps,
             state,
@@ -1579,7 +1655,7 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
 
     # action-only, or buy/revise + tool (tool runs in apply after the trade)
     _note_parse(chat, "accepted")
-    _remember_call(deps, "think", steps, phase, messages, reply)
+    _remember_call(deps, "think", steps, phase, train_messages, reply)
     _save_think(deps, mint, messages, reply)
     _remember_chat(deps, mint, messages, reply)
     prev = (window.summary or "").strip()
@@ -1634,7 +1710,7 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
     )
     # bare wait/hold → 10s before next think
     if action == "hold" and not tool_name:
-        deps.next_delay_sec = _PURE_WAIT_SEC
+        deps.next_delay_sec = _HOLD_WAIT_SEC if phase == "locked" else _PURE_WAIT_SEC
     # this think did not run a tool → clear prior one-think suppress
     if not tool_name:
         deps.suppress_tool = None
@@ -1734,7 +1810,9 @@ async def _apply(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
             _dismiss_seen_vamps(deps, mint)
         # bare hold pacing (wait/hold + tool already fetched in _think)
         if not decision.tool:
-            deps.next_delay_sec = _PURE_WAIT_SEC
+            deps.next_delay_sec = (
+                _HOLD_WAIT_SEC if phase == "locked" else _PURE_WAIT_SEC
+            )
         return {"last_action": "hold", "route": "stop"}
 
     if decision.action == "reject":
@@ -2293,7 +2371,6 @@ async def _fetch_tool_into_memory(
         deps.ai_cooldown = AI_COOLDOWN_CALLS
     elif deps.ai_cooldown > 0:
         deps.ai_cooldown -= 1
-    deps.next_delay_sec = None
     return coin_out
 
 
@@ -2365,6 +2442,8 @@ async def _run_agent_tool(
         chosen_url=decision.urls,
         question=decision.question,
     )
+    # holding tool looks still wait 15s. searching tool looks use the normal gap.
+    deps.next_delay_sec = _HOLD_WAIT_SEC if phase == "locked" else None
     return _with_peek(
         {
             # tool-only keeps prior steps; wait/hold+tool counts as one look
@@ -2559,9 +2638,7 @@ def _delta(
     """
     lines: list[str] = []
     phase = state.get("phase")
-    told_phase = state.get("told_phase")
-    if phase != told_phase:
-        lines.append(f"phase: {phase}")
+    # phase stays internal. the prompt already says searching or holding.
     if state.get("rating") is not None:
         lines.append(f"rating: {state.get('rating'):.1f}")
 
@@ -2573,7 +2650,8 @@ def _delta(
             lines.append(f"mcap_usd: {live_mcap:,.0f}")
             if size_text:
                 lines.append(size_text)
-                # searching only. tells the model these two lines are this look, not an earlier one
+            # searching only. holding looks do not repeat the live-mcap sentence.
+            if phase != "locked":
                 lines.append(LIVE_BUY_NOTE)
         holding = bool(peek.get("holding"))
         if holding:
@@ -2633,14 +2711,16 @@ def _messages(
     memory: Any = None,
     mint: str = "",
     llm_mode: str = "local",
-) -> tuple[list[dict[str, str]], dict[str, Any]]:
+    full_prompt: str | None = None,
+) -> tuple[list[dict[str, str]], list[dict[str, str]], dict[str, Any], str]:
     """
-    system prompt first, then this coin's earlier turns, then the new look.
+    live messages for the model, plus the full copy kept for training.
 
-    the system prompt is rebuilt every call so the coin card and phase rules
-    stay in front. earlier replies are the chat, not a last-5 event dump.
+    live later calls use the reminder in `prompt`, recap older calls, and
+    drop a vamp once it has been dealt with. training keeps the full prompt
+    and every full turn.
     """
-    del opening  # coin block is already baked into `prompt`
+    del opening  # coin block is already baked into the full prompt
     from archetype.config import get_settings
     from archetype.llm.chat_history import fit_chat, new_event_lines, prompt_budget
 
@@ -2675,7 +2755,12 @@ def _messages(
         int(getattr(settings, "chat_prompt_tokens_local", 3000) or 3000),
         int(getattr(settings, "chat_prompt_tokens_cloud", 16000) or 16000),
     )
-    return fit_chat(prompt, history, delta, budget), seen
+    train_system = full_prompt or prompt
+    # training stays complete. no recap and no compact note.
+    training = assemble_messages(train_system, history, delta)
+    live_turns = history if not history else live_history(history)
+    live = fit_chat(prompt, live_turns, delta, budget)
+    return live, training, seen, delta
 
 
 def _thesis_messages(

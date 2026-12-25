@@ -275,11 +275,13 @@ def format_vamp_alert(
     holding=True → “selling”; False → “rejecting” (not bought yet).
     mint stays off this text — only in the stored payload for dismiss.
     """
-    action = "selling" if holding else "rejecting"
+    # same-narrative guidance used to live on the catalogue line. it lives here now.
+    leave = "sell the current coin" if holding else "reject the current coin"
     lines = [
-        "Vamp alert - another coin has migrated which may be similar to the "
-        "coin you are currently focused on, assess the below details and "
-        f"decide whether it is worth {action} your current coin"
+        "Vamp alert - another coin has migrated which may be the same narrative "
+        "as the coin you are currently focused on (name/ticker/socials). assess "
+        "the below details. if it is the same narrative and looks stronger, "
+        f"{leave} and move on. if it is not stronger, keep your coin."
     ]
     name = hit.name or "?"
     sym = hit.symbol or "?"

@@ -1,14 +1,15 @@
 """
 callable tool catalogue for the trader prompt + grammar.
 
-vamp stays a fed info line — not in CALLABLE_TOOLS.
+vamp stays a fed alert — not in CALLABLE_TOOLS, and not in this catalogue.
+the vamp guidance lives on the alert itself.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-# research tools the model may set on the "tool" field
+# research tools the model may call on the "tool" field
 CALLABLE_TOOLS: tuple[str, ...] = (
     "metrics",
     "safety",
@@ -33,13 +34,9 @@ _TOOL_ALIASES = {
 
 # one-line blurbs. no rank numbers — those made safety look like the first call.
 _TOOL_LINES: dict[str, str] = {
-    "metrics": (
-        "metrics - holders, top holders, and the last 5 minutes of trades. "
-        "Useful when you want a fresh flow read. Market cap is already on every look."
-    ),
+    "metrics": "metrics - holders, top holders, and the last 5 minutes of trades.",
     "safety": (
-        "safety - rug score from 0 to 100, where 0 is best and 100 is worst, "
-        "plus insider networks, locked supply, bundlers, and fees. "
+        "safety - rug score, insider networks, locked supply, bundlers, and fees. "
         "Useful before a buy, or again after a long hold, when you want a risk read."
     ),
     "dex": (
@@ -48,34 +45,24 @@ _TOOL_LINES: dict[str, str] = {
         "it spent on visibility."
     ),
     "wallets": (
-        "wallets - how many tracked wallets hold this coin, and their average rating "
-        "from 0 to 1, higher better. Useful when you want to see whether other well "
-        "performing traders currently hold it."
+        "wallets - how many tracked wallets hold this coin, and their average rating. "
+        "Useful when you want to see whether other well performing traders currently hold it."
     ),
     "website": (
-        "website - domain age, a light legitimacy scan, and a short page summary. "
+        "website - domain age, a legitimacy scan, and a short page summary. "
         "Useful when there is little context on what the coin is about, or when a "
-        "listed site needs an overview. If more than one website/site line is on the "
-        "card, set \"urls\" to 1-3 of those listed urls (or \"url\" for one). Only card urls."
+        'listed site needs an overview. If more than one website/site line is on the '
+        'card, call with "urls" as 1-3 of those listed urls (or "url" for one).'
     ),
     "ai": (
         "ai - one short question about a specific thing in this coin's narrative: "
         "the meme, a person, an event, a term, or a missing piece of context. "
         "Useful when you want more information to build the narrative and your "
-        "understanding of what the coin is. A web lookup answers in a few lines. "
-        "Not for trading advice or what to do (buy, sell, hold, levels). Put the "
-        "question in \"question\". Optional \"urls\" (1-3 website/site lines from "
-        "the card) lets it read those pages."
+        "understanding of what the coin is. Not for trading advice or what to do "
+        '(buy, sell, hold, levels). Put the question in "question". Optional "urls" '
+        "(1-3 website/site lines from the card) lets it read those pages."
     ),
 }
-
-_VAMP_LINE = (
-    "vamp - fed alert (not callable) when a new migrated coin looks like the "
-    "same narrative as your coin (name/ticker/socials). evaluate it; if it is the "
-    "same narrative and looks stronger, sell the current coin in focus if you are "
-    "holding (or reject if you have not bought yet) and move on. if it is not "
-    "stronger, keep your coin."
-)
 
 
 def norm_tool_name(value: Any) -> str | None:
@@ -103,7 +90,7 @@ def build_tools_section(
     """
     tools block for the system prompt.
 
-    only lists tools in allowed_tools (suppress drops one). vamp always shown.
+    only lists tools in allowed_tools (suppress drops one). vamp is not listed here.
     """
     if allowed_tools is None:
         allowed = list(CALLABLE_TOOLS)
@@ -111,10 +98,10 @@ def build_tools_section(
         allowed = [t for t in allowed_tools if t in CALLABLE_TOOLS]
 
     lines = [
-        "Tools. Set \"tool\" to one of these names (not \"action\"). One tool at a "
+        'Tools. Call "tool" with one of these names (not "action"). One tool at a '
         "time. A tool only fetches info — it does not buy, sell, wait, reject, hold, "
-        "or change your levels by itself. You may set \"tool\" alone, or together "
-        "with an action. If you set both, we run the action and fetch the tool; the "
+        'or change your levels by itself. You may call a "tool" alone, or together '
+        "with an action. If you call both, we run the action and fetch the tool; the "
         "tool result appears on your next think.",
         "After you use a tool, it is omitted from this list for the next think.",
     ]
@@ -128,7 +115,6 @@ def build_tools_section(
                 "Useful after a long hold when you want a fresh risk read.",
             )
         lines.append(blurb)
-    lines.append(_VAMP_LINE)
     # examples — only for tools still allowed
     if "metrics" in allowed:
         lines.append(

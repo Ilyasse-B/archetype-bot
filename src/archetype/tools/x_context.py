@@ -202,10 +202,10 @@ def x_card_lines(coin: dict[str, Any] | None) -> list[str]:
                     # nearest to linked post should get "answering or quoting".
                     # so last chain item is nearest → that note; earlier ones
                     # get "earlier post in that chain".
-                    lines.append(f"tweet_chain: {text} — {note}")
+                    lines.append(f"tweet_chain: {text} - {note}")
             text = _clamp_body(post.get("text"))
             if text:
-                lines.append(f"tweet: {text} — linked post")
+                lines.append(f"tweet: {text} - linked X post")
 
     # nearest chain body gets the answering note
     lines = _retarget_chain_notes(lines)
@@ -214,11 +214,11 @@ def x_card_lines(coin: dict[str, Any] | None) -> list[str]:
     handle = str(coin.get("x_profile_handle") or "").strip().lstrip("@")
     bio = str(coin.get("x_profile_bio") or "").strip()
     if name:
-        lines.append(f"x_name: {name} — linked account name")
+        lines.append(f"x_name: {name} - linked account name")
     if handle:
-        lines.append(f"x_handle: @{handle} — linked account handle")
+        lines.append(f"x_handle: @{handle} - linked account handle")
     if bio:
-        lines.append(f"x_profile: {_clamp_body(bio)} — linked account bio")
+        lines.append(f"x_profile: {_clamp_body(bio)} - linked account bio")
     return lines
 
 
@@ -233,7 +233,7 @@ def x_site_lines(coin: dict[str, Any] | None) -> list[str]:
         source = str(row.get("source") or "").strip() or "linked in X post"
         if not url:
             continue
-        lines.append(f"site: {url} — {source}")
+        lines.append(f"site: {url} - {source}")
     return lines
 
 
@@ -264,16 +264,23 @@ def _retarget_chain_notes(lines: list[str]) -> list[str]:
             i += 1
         for j, ln in enumerate(block):
             body = ln.split(":", 1)[1]
-            # strip old note
-            if " — " in body:
-                body = body.rsplit(" — ", 1)[0]
+            # strip old note. tweet text can contain " - ", so only drop a known note
+            for old in (
+                "post this one is answering or quoting",
+                "earlier post in that chain",
+            ):
+                for sep in (" - ", " — "):
+                    suffix = sep + old
+                    if body.endswith(suffix):
+                        body = body[: -len(suffix)]
+                        break
             body = body.strip()
             note = (
                 "post this one is answering or quoting"
                 if j == len(block) - 1
                 else "earlier post in that chain"
             )
-            out.append(f"tweet_chain: {body} — {note}")
+            out.append(f"tweet_chain: {body} - {note}")
         if i < len(lines) and lines[i].startswith("tweet:"):
             out.append(lines[i])
             i += 1

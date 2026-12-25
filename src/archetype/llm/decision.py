@@ -258,32 +258,6 @@ def _as_num(val: Any) -> float | None:
         return None
 
 
-def _is_echo(text: str) -> bool:
-    """the model pastes the last validator line back as its reason."""
-    low = text.lower()
-    return any(
-        bit in low
-        for bit in (
-            "input should",
-            "profit_pct",
-            "loss_pct",
-            "use profit",
-            "readtimeout",
-            "field required",
-            "validation",
-            "last reply",
-            "send the json",
-            "timed out",
-            "name or fees",
-            "take-profit",
-            "stop-loss",
-            'use tool:',
-            "ai needs a question",
-            "set question",
-        )
-    )
-
-
 def _coerce_payload(data: dict[str, Any]) -> dict[str, Any]:
     """fix the replies a 3b actually sends before the schema sees them."""
     out = dict(data)
@@ -312,10 +286,11 @@ def _coerce_payload(data: dict[str, Any]) -> dict[str, Any]:
 
     narrative = out.get("narrative")
     reasoning = out.get("reasoning")
-    if isinstance(narrative, str) and _is_echo(narrative):
-        out["narrative"] = ""
-    if isinstance(reasoning, str) and _is_echo(reasoning):
-        out["reasoning"] = ""
+    # empty means actually blank. a reason that mentions stop-loss stays.
+    if isinstance(reasoning, str):
+        out["reasoning"] = reasoning.strip()
+    if isinstance(narrative, str):
+        out["narrative"] = narrative.strip()
     if not isinstance(out.get("narrative"), str):
         out["narrative"] = ""
 

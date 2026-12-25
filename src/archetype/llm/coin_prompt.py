@@ -23,6 +23,7 @@ _SNAPSHOT_NOTES: dict[str, str] = {
     "charity": "charity beneficiary tied to this coin",
     "charity_mission": "what that charity does",
     "charity_website": "charity website",
+    "charity_country": "from the coin snapshot",
 }
 
 
@@ -34,24 +35,28 @@ def render_coin_block(
     snapshot: str = "",
 ) -> str:
     """
-    one line per present field: `key: value — note`.
+    one line per present field: `key: value - note`.
 
-    empty coin still returns a mint line so the prompt is never blank.
+    name, symbol, and socials stay as the value only. empty coin still
+    returns a mint line so the prompt is never blank.
     """
     coin = coin if isinstance(coin, dict) else {}
     lines: list[str] = []
 
-    def add(key: str, value: Any, note: str) -> None:
+    def add(key: str, value: Any, note: str = "") -> None:
         if value is None:
             return
         text = str(value).strip()
         if not text or text in {"[]", "None"}:
             return
-        lines.append(f"{key}: {text} — {note}")
+        if note:
+            lines.append(f"{key}: {text} - {note}")
+        else:
+            lines.append(f"{key}: {text}")
 
-    add("mint", mint or coin.get("mint"), "the coin's address")
-    add("name", coin.get("name"), "display name")
-    add("symbol", coin.get("symbol"), "ticker")
+    add("mint", mint or coin.get("mint"), "coin address")
+    add("name", coin.get("name"))
+    add("symbol", coin.get("symbol"))
 
     from archetype.tools.website import showable_website
 
@@ -62,10 +67,10 @@ def render_coin_block(
         if not showable_website(coin):
             shown = [s for s in shown if str(s) != "website"]
         if shown:
-            add("socials", ", ".join(str(s) for s in shown), "linked socials we found")
+            add("socials", ", ".join(str(s) for s in shown))
     site = showable_website(coin)
     if site:
-        add("website", site, "project website linked in metadata")
+        add("website", site, "project website")
 
     from archetype.tools.x_context import x_card_lines, x_site_lines
 
@@ -75,14 +80,14 @@ def render_coin_block(
         lines.append(ln)
 
     amm = coin.get("amm") or _amm_from_venue(coin.get("venue"))
-    add("amm", amm, "graduated AMM (pumpswap, raydium, or meteora)")
+    add("amm", amm, "coin's graduation system")
 
     launchpad = (
         coin.get("launchpad")
         or coin.get("platform")
         or _launchpad_fallback(coin.get("venue"), mint or coin.get("mint"))
     )
-    add("launchpad", launchpad, "where this coin was launched")
+    add("launchpad", launchpad, "coin's launch platform")
 
     if _is_paired(coin):
         add(
@@ -104,7 +109,7 @@ def render_coin_block(
     if desc:
         add("description", desc[:400], "from the token metadata")
 
-    # this coin's own market cap levels for buying (already a "key: text — note" line)
+    # this coin's buy floor / sol size (already a "key: text - note" line)
     if levels:
         lines.append(levels)
 
@@ -113,7 +118,7 @@ def render_coin_block(
         add(key, value, note)
 
     if not lines:
-        return "mint: unknown — the coin's address"
+        return "mint: unknown - coin address"
     return "\n".join(lines)
 
 
@@ -134,7 +139,7 @@ def assemble_trader_prompt(
 
     text = template.replace(
         "{{COIN}}",
-        (coin_block or "").strip() or "mint: unknown — the coin's address",
+        (coin_block or "").strip() or "mint: unknown - coin address",
     )
     if phase == "locked":
         text = _keep_phase(text, "PHASE_LOCKED")
