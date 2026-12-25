@@ -33,7 +33,6 @@ from archetype.llm.live_prompt import (
     holding_should_call,
     last_tool_called,
     live_history,
-    reminder_prompt,
 )
 from archetype.llm.decision import (
     DecisionInvalid,
@@ -1422,10 +1421,10 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
             history = list(deps.memory.chat_turns(mint) or [])
         except Exception:  # noqa: BLE001
             history = []
-    # first call of the coin keeps the full prompt. later calls get a reminder.
-    live_prompt = full_prompt
+    # every live think keeps the full searching or holding prompt and the card.
+    # older chat turns can still be recapped. the system message stays full.
     messages, train_messages, seen, latest_look = _messages(
-        live_prompt,
+        full_prompt,
         state,
         peek,
         window,
@@ -1438,31 +1437,6 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
         llm_mode=deps.llm_mode,
         full_prompt=full_prompt,
     )
-    if history:
-        coin_d = coin if isinstance(coin, dict) else {}
-        live_prompt = reminder_prompt(
-            phase=phase,
-            name=str(coin_d.get("name") or ""),
-            symbol=str(coin_d.get("symbol") or ""),
-            rating=state.get("rating"),
-            allowed_tools=allowed,
-            latest_look=latest_look,
-            last_tool=last_tool_called(history),
-        )
-        messages, train_messages, seen, latest_look = _messages(
-            live_prompt,
-            state,
-            peek,
-            window,
-            size_txt=size_txt,
-            since=since,
-            opening=card,
-            onchain=onchain,
-            memory=deps.memory,
-            mint=mint,
-            llm_mode=deps.llm_mode,
-            full_prompt=full_prompt,
-        )
     steps = int(state.get("steps") or 0) + 1
     # holding waits 15s. searching keeps the old gaps unless a bare wait sets 10s.
     deps.next_delay_sec = _HOLD_WAIT_SEC if phase == "locked" else None
@@ -2716,9 +2690,9 @@ def _messages(
     """
     live messages for the model, plus the full copy kept for training.
 
-    live later calls use the reminder in `prompt`, recap older calls, and
-    drop a vamp once it has been dealt with. training keeps the full prompt
-    and every full turn.
+    live calls keep the full prompt, recap older calls, and drop a vamp
+    once it has been dealt with. training keeps the full prompt and every
+    full turn.
     """
     del opening  # coin block is already baked into the full prompt
     from archetype.config import get_settings

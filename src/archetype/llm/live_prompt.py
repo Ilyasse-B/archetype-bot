@@ -1,10 +1,10 @@
 """
 shorter live thinks.
 
-the first call of a coin keeps the full system prompt. later calls get a
-short reminder. completed calls older than the last 3 become recaps.
-vamp text drops out of live history after it has been dealt with.
-training records still use the full prompt and the full turns.
+every live think keeps the full searching or holding prompt and the card.
+completed calls older than the last 3 become recaps. vamp text drops out
+of live history after it has been dealt with. training records keep the
+full prompt and the full turns.
 """
 
 from __future__ import annotations
@@ -203,52 +203,6 @@ def recap_reply(text: str, prev_narrative: str = "") -> tuple[str, str]:
         line += f" narrative: {new_narr}"
         narrative = new_narr
     return line, narrative
-
-
-def reminder_prompt(
-    *,
-    phase: str,
-    name: str,
-    symbol: str,
-    rating: float | None,
-    allowed_tools: list[str] | tuple[str, ...] | None,
-    latest_look: str,
-    last_tool: str | None = None,
-) -> str:
-    """short system prompt for every call after the first one on this coin."""
-    coin = (name or "").strip() or "this coin"
-    ticker = (symbol or "").strip()
-    label = f"{coin} ({ticker})" if ticker else coin
-    tools = [t for t in (allowed_tools or []) if t]
-    tool_line = ", ".join(tools) if tools else "none"
-    look = latest_look or ""
-    lines: list[str] = []
-    if phase == "locked":
-        lines.append(f"You already bought {label} coin and are currently holding it.")
-        lines.append(
-            "The actions you can take are hold, revise_tpsl, or sell, and you can call a tool to gather more information."
-        )
-    else:
-        lines.append(f"You are still looking at {label}.")
-        lines.append(
-            "You have not bought yet, the actions you can take are: buy, reject, or wait. You can also call a tool for more information."
-        )
-        lines.append("A buy needs profit_pct and loss_pct.")
-    if rating is not None:
-        lines.append(f"Your current rating is {rating:.1f}.")
-    if last_tool and _look_has_tool(look, last_tool):
-        lines.append(f"The latest look includes the {last_tool} result you asked for.")
-    if "- error" in look or look.strip().startswith("error"):
-        lines.append(
-            "The latest look includes an error from your last reply. Read that error and reply again."
-        )
-    if _VAMP_START in look:
-        lines.append(
-            "The latest look includes a vamp alert. Read that alert and say in reasoning why you keep this coin or leave it."
-        )
-    lines.append(f"Tools you can still call: {tool_line}.")
-    lines.append("Reply with one JSON object. Include reasoning.")
-    return "\n".join(lines)
 
 
 def last_tool_called(history: list[dict[str, str]]) -> str | None:
