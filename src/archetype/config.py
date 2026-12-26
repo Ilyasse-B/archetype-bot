@@ -62,6 +62,8 @@ class Settings(BaseSettings):
     firecrawl_api_key: str = ""
     # ai question tool — groq key + models. 120b is only a usage-limit backup for 20b.
     groq_api_key: str = ""
+    # youtube data api v3. empty means youtube card lines stay off.
+    youtube_api_key: str = ""
     ai_model: str = "openai/gpt-oss-20b"
     ai_model_fallback: str = "openai/gpt-oss-120b"
 

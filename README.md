@@ -33,7 +33,7 @@ uv sync
 cp .env.example .env
 ```
 
-Fill `ARCHETYPE_HELIUS_API_KEY` and `ARCHETYPE_SOLANA_TRACKER_API_KEY` in `.env`. The fee gate reads Solana Tracker. For the website tool also set `ARCHETYPE_URL_SCANS_API_KEY` and `ARCHETYPE_FIRECRAWL_API_KEY`. For the AI question tool set `ARCHETYPE_GROQ_API_KEY` (Groq). `ARCHETYPE_GEMINI_API_KEY` is optional and unused in v1. Cloud mode also needs `ARCHETYPE_CLOUD_API_KEY`, plus a local model list (see below).
+Fill `ARCHETYPE_HELIUS_API_KEY` and `ARCHETYPE_SOLANA_TRACKER_API_KEY` in `.env`. The fee gate reads Solana Tracker. For the website tool also set `ARCHETYPE_URL_SCANS_API_KEY` and `ARCHETYPE_FIRECRAWL_API_KEY`. For the AI question tool set `ARCHETYPE_GROQ_API_KEY` (Groq). `ARCHETYPE_GEMINI_API_KEY` is optional and unused in v1. For YouTube video and channel text on the first coin card, set `ARCHETYPE_YOUTUBE_API_KEY`. TikTok and Instagram reads need no extra key. Cloud mode also needs `ARCHETYPE_CLOUD_API_KEY`, plus a local model list (see below).
 
 ## Local and cloud
 

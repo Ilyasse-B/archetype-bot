@@ -44,6 +44,7 @@ from archetype.filters.thresholds import (
     RAYDIUM_CPMM_PROGRAM,
     SAFE_TOKEN2022_EXTENSIONS,
     TOKEN_2022_PROGRAM,
+    TRANSFER_FEE_MAX_BPS,
     WSOL_MINT,
 )
 from archetype.ingest.models import MigrationEvent
@@ -123,6 +124,8 @@ def run_onchain_filters(
             "extensions": mint_info.extensions,
             "mint_authority": mint_info.mint_authority,
             "freeze_authority": mint_info.freeze_authority,
+            "transfer_fee_older_bps": mint_info.transfer_fee_older_bps,
+            "transfer_fee_newer_bps": mint_info.transfer_fee_newer_bps,
         }
     )
 
@@ -155,6 +158,11 @@ def run_onchain_filters(
             result.fail(f"dangerous token-2022 extensions: {dangerous}")
         if unknown:
             result.fail(f"unknown token-2022 extensions: {unknown}")
+        # fee tax: reject only when current or queued fee is above 500 bps
+        if "transferFeeConfig" in mint_info.extensions:
+            fee_reason = _transfer_fee_reject(mint_info)
+            if fee_reason:
+                result.fail(fee_reason)
     elif mint_info.token_program not in {
         TOKEN_2022_PROGRAM,
         "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
@@ -649,6 +657,27 @@ def _done(
             float(result.metrics.get("pool_sol_at_migrate") or 0),
         )
     return result
+
+
+def _transfer_fee_reject(mint_info: Any) -> str | None:
+    """
+    reject reason when a transfer fee is above 500 bps.
+
+    current and queued fees are both checked. a missing fee number is a reject,
+    because we cannot tell whether the tax is over the cap.
+    """
+    if getattr(mint_info, "transfer_fee_unreadable", False):
+        return "transfer fee config unreadable"
+    older = getattr(mint_info, "transfer_fee_older_bps", None)
+    newer = getattr(mint_info, "transfer_fee_newer_bps", None)
+    if older is None or newer is None:
+        return "transfer fee config unreadable"
+    if older > TRANSFER_FEE_MAX_BPS or newer > TRANSFER_FEE_MAX_BPS:
+        return (
+            f"transfer fee above {TRANSFER_FEE_MAX_BPS} bps "
+            f"(current {older}, queued {newer})"
+        )
+    return None
 
 
 def _reject(

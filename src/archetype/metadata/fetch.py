@@ -111,7 +111,7 @@ def fetch_token_metadata(mint: str, rpc: HeliusRpc, timeout: float = 20.0) -> To
     """
     DAS getAsset for name/symbol/uri, then HTTP GET the uri json for socials.
 
-    fails soft into `.errors` — caller decides pass/fail via socials gate.
+    fails soft into `.errors`. missing socials are not a filter reject.
     """
     meta = TokenMetadata(mint=mint)
 

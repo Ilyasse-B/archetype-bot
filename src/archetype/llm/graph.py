@@ -58,6 +58,11 @@ from archetype.tools.website import (
     url_gates_pass,
     website_eligible,
 )
+from archetype.tools.social_context import (
+    prepare_coin_socials,
+    social_card_lines,
+    social_urls_changed,
+)
 from archetype.tools.x_context import (
     prepare_coin_x,
     x_card_lines,
@@ -295,7 +300,7 @@ async def _prepare_focus_x(
             prepare_coin_x,
             coin,
             ledger_path=ledger,
-            timeout=8.0,
+            timeout=20.0,
         )
     except Exception as exc:  # noqa: BLE001
         log.warning("x prepare failed %s: %s", mint[:8] if mint else "?", exc)
@@ -306,6 +311,38 @@ async def _prepare_focus_x(
             update_latest_coin_info(ledger, mint, prepared)
         except Exception:  # noqa: BLE001
             log.debug("x prepare persist failed", exc_info=True)
+    return prepared
+
+
+async def _prepare_focus_socials(
+    deps: LoopDeps,
+    mint: str,
+    coin: dict[str, Any],
+) -> dict[str, Any]:
+    """
+    pull linked youtube / tiktok / instagram text onto the coin before first think.
+
+    a miss leaves those lines off. a hung read should not stall focus forever.
+    """
+    if not isinstance(coin, dict):
+        return {}
+    ledger = getattr(deps.tools, "ledger_path", None)
+    try:
+        prepared = await asyncio.to_thread(
+            prepare_coin_socials,
+            coin,
+            ledger_path=ledger,
+            timeout=12.0,
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.warning("social prepare failed %s: %s", mint[:8] if mint else "?", exc)
+        prepared = dict(coin)
+        prepared["social_prepared"] = True
+    if ledger is not None and mint:
+        try:
+            update_latest_coin_info(ledger, mint, prepared)
+        except Exception:  # noqa: BLE001
+            log.debug("social prepare persist failed", exc_info=True)
     return prepared
 
 
@@ -405,6 +442,59 @@ def _rewrite_opening_x(deps: LoopDeps, mint: str, coin: dict[str, Any]) -> None:
         deps.memory.set_opening(mint, "\n".join(out))
     except Exception:  # noqa: BLE001
         log.debug("opening x rewrite failed", exc_info=True)
+
+
+def _rewrite_opening_socials(deps: LoopDeps, mint: str, coin: dict[str, Any]) -> None:
+    """after a dex fill, patch youtube / tiktok / instagram lines on the opening."""
+    if not mint:
+        return
+    try:
+        window = deps.memory.prompt_window(mint)
+        opening = (getattr(window, "opening", None) or "").strip()
+    except Exception:  # noqa: BLE001
+        return
+    if not opening:
+        return
+
+    prefixes = ("yt_", "tt_", "ig_")
+    base = [
+        ln
+        for ln in opening.splitlines()
+        if not any(ln.startswith(p) for p in prefixes)
+    ]
+    insert = list(social_card_lines(coin))
+
+    # park after the last x / site line, else after website / socials / symbol
+    anchor_prefixes = (
+        "x_profile:",
+        "x_handle:",
+        "x_name:",
+        "tweet:",
+        "tweet_chain:",
+        "site:",
+        "website:",
+        "socials:",
+        "symbol:",
+    )
+    anchor_at = -1
+    for i, ln in enumerate(base):
+        if any(ln.startswith(p) for p in anchor_prefixes):
+            anchor_at = i
+
+    out: list[str] = []
+    placed = False
+    for i, ln in enumerate(base):
+        out.append(ln)
+        if not placed and i == anchor_at and insert:
+            out.extend(insert)
+            placed = True
+    if not placed and insert:
+        out.extend(insert)
+
+    try:
+        deps.memory.set_opening(mint, "\n".join(out))
+    except Exception:  # noqa: BLE001
+        log.debug("opening social rewrite failed", exc_info=True)
 
 
 def _label_action(action: str | None, phase: str) -> str:
@@ -1262,6 +1352,7 @@ async def _pop(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
     if isinstance(coin, dict):
         coin = await _prepare_focus_website(deps, mint, coin)
         coin = await _prepare_focus_x(deps, mint, coin)
+        coin = await _prepare_focus_socials(deps, mint, coin)
     deps.memory.begin_focus(mint)
     deps.session_calls = []
     deps.session_model = ""
@@ -1388,6 +1479,9 @@ async def _think(state: LoopState, runtime: Runtime[LoopDeps]) -> LoopState:
                 changed = True
             if not coin.get("x_prepared"):
                 coin = await _prepare_focus_x(deps, mint, coin)
+                changed = True
+            if not coin.get("social_prepared"):
+                coin = await _prepare_focus_socials(deps, mint, coin)
                 changed = True
             if changed:
                 state = {**state, "coin": coin}
@@ -2300,12 +2394,26 @@ async def _fetch_tool_into_memory(
                     prepare_coin_x,
                     coin_out,
                     ledger_path=getattr(deps.tools, "ledger_path", None),
-                    timeout=8.0,
+                    timeout=20.0,
                 )
             except Exception:  # noqa: BLE001
                 log.debug("dex x prepare failed", exc_info=True)
                 coin_out["x_prepared"] = True
             _rewrite_opening_x(deps, mint, coin_out)
+        if social_urls_changed(before, coin_out):
+            coin_out.pop("social_prepared", None)
+            coin_out.pop("social_fingerprint", None)
+            try:
+                coin_out = await asyncio.to_thread(
+                    prepare_coin_socials,
+                    coin_out,
+                    ledger_path=getattr(deps.tools, "ledger_path", None),
+                    timeout=12.0,
+                )
+            except Exception:  # noqa: BLE001
+                log.debug("dex social prepare failed", exc_info=True)
+                coin_out["social_prepared"] = True
+            _rewrite_opening_socials(deps, mint, coin_out)
         ledger = getattr(deps.tools, "ledger_path", None)
         if ledger is not None:
             update_latest_coin_info(ledger, mint, coin_out)

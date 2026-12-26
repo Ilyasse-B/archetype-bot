@@ -38,6 +38,10 @@ class MintInfo:
     freeze_authority: str | None
     token_program: str
     extensions: list[str]
+    # none when the mint has no transferFeeConfig, or the fee state was unreadable
+    transfer_fee_older_bps: int | None = None
+    transfer_fee_newer_bps: int | None = None
+    transfer_fee_unreadable: bool = False
 
     @property
     def supply_ui(self) -> float:
@@ -128,10 +132,15 @@ def parse_mint_json_parsed(mint: str, account: dict[str, Any]) -> MintInfo:
     parsed = (account.get("data") or {}).get("parsed") or {}
     info = parsed.get("info") or {}
     extensions = []
+    older_bps: int | None = None
+    newer_bps: int | None = None
+    fee_unreadable = False
     for ext in info.get("extensions") or []:
         name = ext.get("extension")
         if isinstance(name, str):
             extensions.append(name)
+        if name == "transferFeeConfig":
+            older_bps, newer_bps, fee_unreadable = _transfer_fee_bps(ext)
     supply_s = info.get("supply") or "0"
     return MintInfo(
         mint=mint,
@@ -141,7 +150,34 @@ def parse_mint_json_parsed(mint: str, account: dict[str, Any]) -> MintInfo:
         freeze_authority=info.get("freezeAuthority"),
         token_program=owner,
         extensions=extensions,
+        transfer_fee_older_bps=older_bps,
+        transfer_fee_newer_bps=newer_bps,
+        transfer_fee_unreadable=fee_unreadable,
     )
+
+
+def _transfer_fee_bps(ext: dict[str, Any]) -> tuple[int | None, int | None, bool]:
+    """
+    current and queued fee bps from a jsonParsed transferFeeConfig extension.
+
+    unreadable means the extension is there but a fee number is missing.
+    """
+    state = ext.get("state") if isinstance(ext.get("state"), dict) else {}
+    older = _bps((state.get("olderTransferFee") or {}).get("transferFeeBasisPoints"))
+    newer = _bps((state.get("newerTransferFee") or {}).get("transferFeeBasisPoints"))
+    if older is None or newer is None:
+        return older, newer, True
+    return older, newer, False
+
+
+def _bps(value: Any) -> int | None:
+    """parse a basis-point field. bad values stay none."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def parse_bonding_curve(address: str, data_b64: str) -> BondingCurveInfo:

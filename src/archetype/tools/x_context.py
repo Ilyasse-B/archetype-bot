@@ -29,8 +29,9 @@ log = logging.getLogger("archetype.tools.x_context")
 
 _UA = "Mozilla/5.0 (compatible; ArchetypeBot/0.1; +https://localhost)"
 _FX = "https://api.fxtwitter.com"
-_FOCUS_TIMEOUT = 8.0
+_FOCUS_TIMEOUT = 20.0
 _ONE_GET_TIMEOUT = 4.0
+_PROFILE_TIMEOUT = 8.0
 _BODY_CAP = 400
 _CHAIN_CAP = 4
 _MAX_STATUS = 2
@@ -612,10 +613,7 @@ def _fetch_profile(
         payload = hit.get("payload")
         return payload if isinstance(payload, dict) else None
 
-    rem = deadline - time.monotonic()
-    if rem <= 0.2:
-        return None
-    data = _fx_get(f"/2/profile/{handle}", timeout=min(_ONE_GET_TIMEOUT, rem))
+    data = _profile_get(handle, deadline=deadline)
     if not isinstance(data, dict):
         # only remember hard misses — timeouts should retry next coin
         if _LAST_FX_HARD_MISS:
@@ -634,6 +632,41 @@ def _fetch_profile(
     packed = {"name": name or None, "handle": screen or handle, "bio": bio or None}
     x_cache_put(key, packed, ok=True, ledger_path=ledger_path)
     return packed
+
+
+def _profile_get(handle: str, *, deadline: float) -> dict[str, Any] | None:
+    """
+    one profile read, with a timeout retry and a 404 retry.
+
+    a timeout stays uncached. a 404 is cached only after the second 404.
+    """
+    global _LAST_FX_HARD_MISS
+    path = f"/2/profile/{handle}"
+    data = _profile_get_once(path, deadline=deadline)
+    if isinstance(data, dict):
+        return data
+    # timeout or dropped connection: one more try if the focus budget is left
+    if not _LAST_FX_HARD_MISS:
+        data = _profile_get_once(path, deadline=deadline)
+        if isinstance(data, dict):
+            return data
+    # a 404 can be a flake. retry once before we treat it as a real miss
+    if _LAST_FX_HARD_MISS:
+        data = _profile_get_once(path, deadline=deadline)
+        if isinstance(data, dict):
+            _LAST_FX_HARD_MISS = False
+            return data
+        # second miss stays a hard miss so the caller can cache it
+        _LAST_FX_HARD_MISS = True
+    return None
+
+
+def _profile_get_once(path: str, *, deadline: float) -> dict[str, Any] | None:
+    """single profile GET, capped by the profile timeout and the focus deadline."""
+    rem = deadline - time.monotonic()
+    if rem <= 0.2:
+        return None
+    return _fx_get(path, timeout=min(_PROFILE_TIMEOUT, rem))
 
 
 def _fx_get(path: str, *, timeout: float) -> dict[str, Any] | None:

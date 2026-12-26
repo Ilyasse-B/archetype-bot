@@ -1,4 +1,4 @@
-"""off-chain metadata fetch + socials gating + otc desks enrichment."""
+"""off-chain metadata fetch + socials listing + otc desks enrichment."""
 
 from archetype.metadata.fetch import fetch_token_metadata
 from archetype.metadata.models import TokenMetadata

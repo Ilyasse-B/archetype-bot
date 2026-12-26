@@ -1,5 +1,5 @@
 """
-run on-chain filters then (if pass) metadata + socials gate.
+run on-chain filters then (if pass) metadata. missing socials do not reject.
 """
 
 from __future__ import annotations
@@ -25,9 +25,9 @@ def run_full_filters(
     thresholds: FilterThresholds = DEFAULT_THRESHOLDS,
 ) -> FilterResult:
     """
-    phase 2 pipeline: on-chain → (only if pass) metadata uri → socials gate.
+    phase 2 pipeline: on-chain, then metadata when that passes.
 
-    socials rule: need ≥1 of twitter / telegram / website.
+    socials are recorded for the card. a coin with no socials still continues.
     """
     result = run_onchain_filters(
         event, rpc, ledger_path, thresholds, finalize=False
@@ -55,22 +55,10 @@ def run_full_filters(
     event.symbol = meta.symbol or event.symbol
     event.metadata = meta_dict
 
+    # still record which social slots were filled. missing socials are not a reject
     gate = apply_socials_gate(meta)
     result.metrics["socials_present"] = gate.socials_present
-    result.metrics["socials_gate_passed"] = gate.passed
-
-    if not gate.passed:
-        for reason in gate.reasons:
-            result.fail(reason)
-        reason = "; ".join(result.reasons)
-        log_filter_reject(ledger_path, event.mint, reason)
-        log.info(
-            "FILTER REJECT %s — %s%s",
-            event.mint,
-            reason,
-            fee_compare_note(result.metrics),
-        )
-        return result
+    result.metrics["socials_gate_passed"] = True
 
     # wave C — only on PASS: mint lookup on otcdesks (empty = not otc)
     try:

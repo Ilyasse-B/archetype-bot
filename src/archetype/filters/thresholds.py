@@ -15,13 +15,14 @@ SAFE_TOKEN2022_EXTENSIONS = frozenset(
         "metadataPointer",
         "tokenMetadata",
         "mintCloseAuthority",  # often null authority
+        # fee tax is checked separately. name alone is not a reject
+        "transferFeeConfig",
     }
 )
 
 # hard reject if present
 DANGEROUS_TOKEN2022_EXTENSIONS = frozenset(
     {
-        "transferFeeConfig",
         "transferHook",
         "permanentDelegate",
         "nonTransferable",
@@ -31,6 +32,9 @@ DANGEROUS_TOKEN2022_EXTENSIONS = frozenset(
         "confidentialTransferMint",
     }
 )
+
+# reject a transfer-fee mint when current or queued fee is above this
+TRANSFER_FEE_MAX_BPS = 500
 
 WSOL_MINT = "So11111111111111111111111111111111111111112"
 PUMP_PROGRAM = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"

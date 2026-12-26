@@ -43,12 +43,12 @@ def render_coin_block(
     coin = coin if isinstance(coin, dict) else {}
     lines: list[str] = []
 
+    from archetype.tools.social_context import blank_card_value
+
     def add(key: str, value: Any, note: str = "") -> None:
-        if value is None:
+        if blank_card_value(value):
             return
-        text = str(value).strip()
-        if not text or text in {"[]", "None"}:
-            return
+        text = " ".join(str(value).split())
         if note:
             lines.append(f"{key}: {text} - {note}")
         else:
@@ -72,12 +72,18 @@ def render_coin_block(
     if site:
         add("website", site, "project website")
 
+    from archetype.tools.social_context import social_card_lines
     from archetype.tools.x_context import x_card_lines, x_site_lines
 
     for ln in x_site_lines(coin):
-        lines.append(ln)
+        if _keep_card_line(ln):
+            lines.append(ln)
     for ln in x_card_lines(coin):
-        lines.append(ln)
+        if _keep_card_line(ln):
+            lines.append(ln)
+    for ln in social_card_lines(coin):
+        if _keep_card_line(ln):
+            lines.append(ln)
 
     amm = coin.get("amm") or _amm_from_venue(coin.get("venue"))
     add("amm", amm, "coin's graduation system")
@@ -110,7 +116,7 @@ def render_coin_block(
         add("description", desc[:400], "from the token metadata")
 
     # this coin's buy floor / sol size (already a "key: text - note" line)
-    if levels:
+    if levels and _keep_card_line(levels):
         lines.append(levels)
 
     for key, value in _parse_snapshot(snapshot):
@@ -192,11 +198,25 @@ def _parse_snapshot(snapshot: str) -> list[tuple[str, str]]:
         key, _, val = line.partition(":")
         key = key.strip()
         val = val.strip()
-        if not key or not val:
+        if not key or not val or val.lower() in {"none", "null", "n/a", "[]", "-"}:
             continue
         # charity lines may repeat the key prefix
         out.append((key, val))
     return out
+
+
+def _keep_card_line(line: str) -> bool:
+    """drop a rendered line whose value is empty or the word none."""
+    text = (line or "").strip()
+    if not text or ":" not in text:
+        return False
+    _, _, rest = text.partition(":")
+    value = rest.strip()
+    low = value.lower()
+    if low in {"", "none", "null", "n/a", "[]", "-"}:
+        return False
+    # a missing value still has the note after it
+    return not low.startswith(("none - ", "null - ", "n/a - "))
 
 
 def _is_paired(coin: dict[str, Any]) -> bool:

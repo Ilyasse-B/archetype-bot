@@ -1,5 +1,8 @@
 """
-deterministic off-chain socials gate.
+socials found on token metadata.
+
+the old reject for missing twitter / telegram / website is gone.
+a coin with none of those can still reach the later filters and the agent.
 """
 
 from __future__ import annotations
@@ -11,7 +14,7 @@ from archetype.metadata.models import TokenMetadata
 
 @dataclass
 class SocialsGateResult:
-    """pass/fail for the socials guardrail."""
+    """which social slots were filled. always passes now."""
 
     passed: bool
     reasons: list[str] = field(default_factory=list)
@@ -20,18 +23,11 @@ class SocialsGateResult:
 
 def apply_socials_gate(meta: TokenMetadata) -> SocialsGateResult:
     """
-    settled rule: need at least ONE of twitter / telegram / website.
+    record twitter / telegram / website when present.
 
-    no socials at all → reject. any single channel is enough to pass.
+    missing socials no longer reject. incomplete metadata no longer rejects either.
     """
-    present = meta.socials_present()
-    if present:
-        return SocialsGateResult(passed=True, socials_present=present)
-
-    reasons: list[str] = []
-    if meta.errors:
-        # couldn't fetch — still a fail (fail-closed); surface why
-        reasons.append("no socials (metadata incomplete: " + "; ".join(meta.errors[:2]) + ")")
-    else:
-        reasons.append("no socials (need ≥1 of twitter / telegram / website)")
-    return SocialsGateResult(passed=False, reasons=reasons, socials_present=[])
+    return SocialsGateResult(
+        passed=True,
+        socials_present=meta.socials_present(),
+    )
