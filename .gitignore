@@ -171,6 +171,9 @@ transcripts/
 # local-only helpers (voiceover copy, scratch tooling — never commit)
 local_scripts/
 
+# local-only files
+local/
+
 # Spyder project settings
 .spyderproject
 .spyproject
