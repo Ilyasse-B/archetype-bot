@@ -161,6 +161,14 @@
       if (Number.isNaN(n)) return "—";
       return n.toFixed(1) + "%";
     }
+    function signedPct(value) {
+      // live pnl, so a gain keeps the plus like the SOL line
+      if (value === null || value === undefined || value === "") return "—";
+      const n = Number(value);
+      if (Number.isNaN(n)) return "—";
+      const sign = n > 0 ? "+" : "";
+      return sign + n.toFixed(1) + "%";
+    }
     function usd(value) {
       const n = Number(value);
       if (!Number.isFinite(n)) return "";
@@ -268,6 +276,9 @@
           marks += "<div>Position</div><div>" + esc(cash(focusState.position_sol));
           if (focusState.position_pnl_sol != null) {
             marks += " · <span class='" + pnlClass(focusState.position_pnl_sol) + "'>" + esc(sol(focusState.position_pnl_sol)) + "</span>";
+          }
+          if (focusState.position_pnl_pct != null) {
+            marks += " · <span class='" + pnlClass(focusState.position_pnl_pct) + "'>" + esc(signedPct(focusState.position_pnl_pct)) + "</span>";
           }
           marks += "</div>";
         }

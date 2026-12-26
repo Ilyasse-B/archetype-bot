@@ -181,6 +181,8 @@ def create_dashboard_app() -> FastAPI:
             "holding": holding,
             "position_sol": (peek or {}).get("value_sol") if holding else None,
             "position_pnl_sol": (peek or {}).get("pnl_sol") if holding else None,
+            # same mark as the SOL pnl. peek already has the percent.
+            "position_pnl_pct": (peek or {}).get("pnl_pct") if holding else None,
             "message": status.get("message") or "daemon up",
         }
 
